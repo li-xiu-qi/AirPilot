@@ -1,0 +1,35 @@
+{
+  "roles": {
+    "asr": "local-asr",
+    "policy": "deepseek"
+  },
+  "profiles": {
+    "deepseek": {
+      "label": "DeepSeek 云端",
+      "kind": "vision",
+      "url": "https://api.deepseek.com/v1",
+      "model": "deepseek-flash",
+      "apiKeyEnv": "DEEPSEEK_API_KEY",
+      "protocol": "assist",
+      "coordinateSpace": "unit",
+      "timeoutMs": 90000,
+      "maxTokens": 4096
+    },
+    "qwen4-local": {
+      "label": "本地 Qwen4（llama.cpp）",
+      "kind": "vision",
+      "url": "http://127.0.0.1:8080/v1",
+      "model": "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL",
+      "protocol": "assist",
+      "coordinateSpace": "unit",
+      "timeoutMs": 60000,
+      "maxTokens": 2048
+    },
+    "local-asr": {
+      "label": "本地语音识别",
+      "kind": "asr",
+      "url": "http://127.0.0.1:8090/v1",
+      "model": "Qwen3-ASR-1.7B"
+    }
+  }
+}

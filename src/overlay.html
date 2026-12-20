@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title></title>
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+    body.opaque { background: #f6f3ec; }
+    canvas { display: block; width: 100vw; height: 100vh; }
+  </style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+  const canvas = document.getElementById("c");
+  const ctx = canvas.getContext("2d");
+  const doneCanvas = document.createElement("canvas");
+  const doneCtx = doneCanvas.getContext("2d");
+  const api = window.overlayApi;
+
+  let cssW = 0, cssH = 0, dpr = 1;
+  let committed = []; // 已完成且仍留在屏上的笔迹，窗口尺寸变化时可无损重绘
+  let job = null; // { id, strokes, index, strokeStart, mode, fadeFrom }
+  let rafId = 0;
+
+  function prepareStroke(s) {
+    if (s._cum) return s;
+    const cum = [0];
+    let total = 0;
+    for (let i = 1; i < s.points.length; i++) {
+      const a = s.points[i - 1], b = s.points[i];
+      total += Math.hypot(b[0] - a[0], b[1] - a[1]);
+      cum.push(total);
+    }
+    s._cum = cum;
+    s._total = total || 1;
+    return s;
+  }
+
+  function tracePartial(c, s, frac) {
+    const pts = s.points, cum = s._cum, target = s._total * Math.min(1, Math.max(0, frac));
+    c.beginPath();
+    c.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) {
+      if (cum[i] <= target) {
+        c.lineTo(pts[i][0], pts[i][1]);
+      } else {
+        const span = cum[i] - cum[i - 1] || 1;
+        const t = Math.min(1, Math.max(0, (target - cum[i - 1]) / span));
+        c.lineTo(pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * t, pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * t);
+        break;
+      }
+    }
+  }
+
+  function drawStroke(c, s, frac) {
+    prepareStroke(s);
+    const alpha = typeof s.alpha === "number" ? Math.min(1, Math.max(0, s.alpha)) : 1;
+    c.save();
+    c.lineCap = "round";
+    c.lineJoin = "round";
+    c.lineWidth = s.width;
+    c.strokeStyle = s.color;
+    // 填充沿当前笔迹闭合路径先铺在描边下方；填充与描边透明度相互独立
+    if (s.fill && s.fillAlpha > 0 && frac > 0.04) {
+      tracePartial(c, s, frac);
+      c.closePath();
+      c.globalAlpha = s.fillAlpha * Math.min(1, frac / 0.62);
+      c.fillStyle = s.fill;
+      c.fill();
+      c.globalAlpha = alpha;
+      tracePartial(c, s, frac);
+    } else {
+      c.globalAlpha = alpha;
+      tracePartial(c, s, frac);
+    }
+    c.stroke();
+    c.restore();
+  }
+
+  function resize() {
+    const w = window.innerWidth, h = window.innerHeight;
+    const ratio = window.devicePixelRatio || 1;
+    if (w === cssW && h === cssH && ratio === dpr) return;
+    cssW = w; cssH = h; dpr = ratio;
+    for (const cv of [canvas, doneCanvas]) {
+      cv.width = Math.max(1, Math.round(cssW * dpr));
+      cv.height = Math.max(1, Math.round(cssH * dpr));
+    }
+    for (const c of [ctx, doneCtx]) c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    // 尺寸变化后按已落笔记录重建离屏缓存
+    doneCtx.clearRect(0, 0, cssW, cssH);
+    for (const s of committed) drawStroke(doneCtx, s, 1);
+    if (!job) blit(1);
+  }
+
+  function blit(alpha) {
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.globalAlpha = alpha;
+    ctx.drawImage(doneCanvas, 0, 0);
+    ctx.restore();
+  }
+
+  function stopRaf() {
+    if (rafId) cancelAnimationFrame(rafId);
+    rafId = 0;
+  }
+
+  function loop(now) {
+    rafId = 0;
+    if (!job) return;
+    if (job.mode === "fade") {
+      const p = Math.min(1, (now - job.strokeStart) / job.durationMs);
+      blit(1 - p);
+      if (p >= 1) {
+        const id = job.id;
+        job = null;
+        committed = [];
+        doneCtx.clearRect(0, 0, cssW, cssH);
+        ctx.clearRect(0, 0, cssW, cssH);
+        api.done(id, true);
+        return;
+      }
+      rafId = requestAnimationFrame(loop);
+      return;
+    }
+
+    // 顺序执行当前批次里的每一笔，已完成笔迹烘进 doneCanvas，每帧只重绘当前一笔
+    while (job && job.index < job.strokes.length) {
+      const s = job.strokes[job.index];
+      prepareStroke(s);
+      const elapsed = now - job.strokeStart;
+      if (elapsed < 0) break; // 笔画间极短间隔
+      const p = Math.min(1, elapsed / s.duration);
+      blit(1);
+      drawStroke(ctx, s, p);
+      if (!job.firstReported) {
+        job.firstReported = true;
+        api.firstStroke(job.id);
+      }
+      if (p >= 1) {
+        drawStroke(doneCtx, s, 1);
+        committed.push(s);
+        job.index++;
+        job.strokeStart = now + 18;
+        continue;
+      }
+      break;
+    }
+
+    if (job && job.index >= job.strokes.length) {
+      const id = job.id;
+      job = null;
+      blit(1);
+      api.done(id, true);
+      return;
+    }
+    if (job) rafId = requestAnimationFrame(loop);
+  }
+
+  function kick() {
+    resize();
+    stopRaf();
+    rafId = requestAnimationFrame(loop);
+  }
+
+  api.onCmd((msg) => {
+    if (!msg || !msg.cmd) return;
+    if (typeof msg.opaque === "boolean") document.body.classList.toggle("opaque", msg.opaque);
+    if (msg.cmd === "setOpaque") return;
+    if (msg.cmd === "play") {
+      // 新一批播放前若上一批还在画，先把它已完成的笔迹留在 doneCanvas，再追加新笔迹
+      job = {
+        id: msg.id,
+        strokes: (msg.strokes || []).map(prepareStroke),
+        index: 0,
+        strokeStart: performance.now() + 30,
+        firstReported: false,
+      };
+      kick();
+    } else if (msg.cmd === "fadeClear") {
+      // 已完成的笔迹已在 doneCanvas 中，直接整幅淡出并清空
+      const oldId = job && job.mode !== "fade" ? job.id : null;
+      job = { id: msg.id, mode: "fade", strokeStart: performance.now(), durationMs: msg.durationMs || 360 };
+      if (oldId) api.done(oldId, false);
+      kick();
+    } else if (msg.cmd === "clearNow") {
+      const oldId = job && job.mode !== "fade" ? job.id : null;
+      job = null;
+      committed = [];
+      stopRaf();
+      doneCtx.clearRect(0, 0, cssW, cssH);
+      ctx.clearRect(0, 0, cssW, cssH);
+      if (oldId) api.done(oldId, false);
+    }
+  });
+
+  window.addEventListener("resize", resize);
+  resize();
+</script>
+</body>
+</html>

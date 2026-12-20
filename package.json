@@ -1,0 +1,102 @@
+{
+  "name": "airpilot",
+  "productName": "AirPilot",
+  "version": "0.1.0",
+  "description": "Open-source Windows desktop agent with full-duplex voice control, live barge-in, transparent drawing overlay, and local/cloud vision models.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/li-xiu-qi/AirPilot.git"
+  },
+  "keywords": [
+    "ai-agent",
+    "desktop-agent",
+    "computer-use",
+    "windows",
+    "electron",
+    "voice-control",
+    "multimodal"
+  ],
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/test.js",
+    "smoke": "electron . --selftest",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder",
+    "models": "node scripts/local-models/manage.js",
+    "setup": "node scripts/setup.js"
+  },
+  "dependencies": {
+    "koffi": "3.5.0"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "^26.18.0"
+  },
+  "optionalDependencies": {
+    "onnxruntime-node": "1.24.3"
+  },
+  "build": {
+    "appId": "local.airpilot.desktop",
+    "productName": "AirPilot",
+    "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
+    "asar": true,
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "src/**",
+      "assets/**",
+      "!assets/demos/**",
+      "!assets/architecture*.png",
+      "vendor/**",
+      "package.json",
+      "config.example.json",
+      "!test/**",
+      "!eval/**",
+      "!docs/**",
+      "!release/**"
+    ],
+    "asarUnpack": [
+      "node_modules/koffi/**",
+      "node_modules/onnxruntime-node/**",
+      "vendor/**",
+      "assets/o5-voice.wav"
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "zip"
+      ],
+      "icon": "assets/airpilot.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    },
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "icon": "assets/airpilot.png",
+      "category": "public.app-category.utilities",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false
+    },
+    "dmg": {
+      "sign": false
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "icon": "assets/airpilot.png",
+      "category": "Utility",
+      "synopsis": "Desktop agent with full-duplex voice control"
+    }
+  }
+}

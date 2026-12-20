@@ -1,0 +1,14 @@
+node_modules/
+dist/
+release/
+out/
+.env*
+*.log
+*.wav
+!assets/o5-voice.wav
+control.json
+.kimi-code/
+.codex/
+.claude/
+.agents/
+.step-code/
