@@ -1,14 +1,26 @@
 <div align="center">
   <img src="assets/airpilot.png" width="96" alt="AirPilot Logo" />
   <h1>AirPilot</h1>
-  <p><strong>开源 Windows 桌面智能体：动嘴操作电脑，随时插话改口，本地或云端视觉模型自由切换。</strong></p>
+  <p><strong>OpenAI Skydive 的 Windows 原生开源平替。开口即执行，中途随时打断，直接用嘴驱动 Claude Code、Codex 与任意桌面软件。</strong></p>
 
   <p>
     <a href="https://github.com/li-xiu-qi/AirPilot/actions/workflows/ci.yml"><img src="https://github.com/li-xiu-qi/AirPilot/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <a href="https://github.com/li-xiu-qi/AirPilot/releases/latest"><img src="https://img.shields.io/badge/Release-v0.1.0-2563EB.svg" alt="Release: v0.1.0" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
-    <img src="https://img.shields.io/badge/Windows-10%2F11-0078D6.svg" alt="Platform: Windows 10/11" />
+    <img src="https://img.shields.io/badge/Windows-10%2F11%20主力支持-0078D6.svg" alt="Platform: Windows 10/11 主力支持" />
     <img src="https://img.shields.io/badge/macOS%20%26%20Linux-Preview-6E7781.svg" alt="macOS and Linux: Preview" />
+  </p>
+
+  <p>
+    <a href="https://github.com/li-xiu-qi/AirPilot/releases/latest/download/AirPilot-0.1.0-win-x64.exe"><img src="https://img.shields.io/badge/下载-Windows%20安装包%20(.exe)-0078D6?style=for-the-badge&amp;logo=windows11&amp;logoColor=white" alt="下载 AirPilot Windows 安装包" /></a>
+  </p>
+
+  <p>
+    <a href="#让你的-ai-助手一键安装配置">让 AI 帮你装</a> ·
+    <a href="#快速开始">一行命令安装</a> ·
+    <a href="https://github.com/li-xiu-qi/AirPilot/releases/latest">全部安装包</a> ·
+    <a href="docs/model-setup.md">模型配置指南</a> ·
+    <a href="https://github.com/li-xiu-qi/AirPilot/discussions">Discussions 交流区</a>
   </p>
 
   <p>
@@ -18,11 +30,11 @@
 
 ---
 
-**AirPilot** 是一款轻量级开源 Windows 桌面智能体，定位为闭源订阅制桌面智能体（如 OpenAI Skydive）的开源本地优先平替。它以极简桌面悬浮条运行，内置本地 Silero VAD，支持全双工语音插话、透明覆盖层画图，并通过 ReAct 观察执行闭环完成真实桌面操作。模型可自由切换自有 API Key 或本地推理服务，不绑定订阅套餐与平台时长配额。
+闭源订阅制桌面智能体（如 OpenAI Skydive）绑定月费与固定云端模型，而市面上大多数开源平替主打 macOS、Windows 仅作预览。**AirPilot 专注 Windows 10/11 原生体验**：一个轻量悬浮条，让你开口操控电脑、中途随时打断改口，还能直接用嘴指挥 Claude Code、Codex 与任意桌面应用。**外部云端 API 与本地模型双轨兼容，并支持自由混搭**：普通笔记本接 DeepSeek、Kimi、Qwen、阶跃、OpenAI 即可零门槛上手，有算力或重隐私时切到 `llama.cpp` / Ollama 全本地运行，零月费、不被任何厂商绑死。
 
 ## 实测演示
 
-以下 4 组实测均在 Windows 桌面由 AirPilot 语音悬浮条真实录屏完成。
+以下 7 组实测均在 Windows 桌面由 AirPilot 语音悬浮条真实录屏完成。
 
 <p align="center">
   <img src="assets/demos/case1-interactive-hut.gif" width="800" alt="互动画小屋实测：语音画小屋中途插话改成小河并添加太阳" />
@@ -44,11 +56,34 @@
 
 ## 为什么选 AirPilot
 
-- **全双工语音与随时插话**：默认采用级联全双工模式，内置本地 Silero VAD 在连续 2 帧 32 ms 音频（约 64 ms 音频窗口）判定起声后，立即冻结后续动作下发并松开已按住的键鼠，不直接取消任务（误触发可恢复）；明确改口时携带上下文执行新指令。语音说「停止」「取消」在句尾静音判定与转写完成后终止任务并保持开麦；打字输入「停止」立即本地生效，按 `Esc` 结束会话并关麦。
-- **模型自由、按用量自主可控**：无月度订阅席位费，也不设平台时长配额。语音转文字默认对接本地 ASR 端点（需自备兼容服务，仅打字可不配），视觉模型支持任意 OpenAI 兼容接口：可接云端 API（按所选服务商实际 Token 用量计费），也可在本地主机接入 llama.cpp / Ollama 等本地推理服务。
-- **透明鼠标穿透覆盖层**：支持在屏幕透明层平滑绘制基础积木图案与圈选指引，不抢前台焦点、不改动下方应用内容；默认开启防截图标记，避免模型抓屏拍到自己画的指引。
-- **默认安全护栏（非绝对沙箱）**：默认采用低风险直执策略（`low_risk`），普通点击、非敏感双击、滚动与覆盖层绘制直接执行，文字输入、拖拽、右键与快捷键仍需确认；另提供逐次确认（`always`）与会话内同类授权（`session`，白名单快捷键按类别一次性授权）两档。所有档位均拦截密码框写入与非白名单按键，并对删除、发送、付款等敏感词强制弹卡。任务执行期间挂载局部低级输入监视器，区分物理键鼠与合成输入（不记录按键内容），检测到你操作键鼠立即中断并交还控制权。
-- **原生 Windows 与 CLI 控制口**：支持后台窗口点击和平滑接管鼠标双模式，并附带默认关闭的本地 CLI/HTTP 控制接口（`node src/cli.js`），便于自动化测试与演示录屏。
+- **随时插话改口，不用杀掉重来**：内置本地语音起声检测，任务跑到一半你随时开口打断，动作立即冻结且保留上下文；说「改成小河」直接接着改，说「停止」或按 `Esc` 立刻刹停。
+- **把语音变成 Claude Code / Codex 与桌面软件的控制器**：不只点按钮、理文件，还能动嘴给左侧终端派活，等浏览器或表格弹出成果后自动跟进到新窗口看屏验收并语音汇报。
+- **外部 API + 本地模型双轨兼容，支持自由混搭**：MIT 开源，无月度席位费与平台配额。**无显卡也能轻装上手**：视觉可接 DeepSeek、Kimi、Qwen、阶跃、OpenAI 等任意 OpenAI 兼容外部 API，按量计费；**有算力或重隐私可切全本地**：通过 `llama.cpp` / Ollama 运行本地视觉与本地语音识别，画面与音频不出本机、零边际成本；**视觉与语音完全解耦**，可自由组合「本地 VAD + 云端视觉 + 实时语音（MiniCPM-o 5.5 / Qwen-Omni / StepAudio 2.5 / OpenAI Realtime）」或「本地视觉 + 云端语音」，按预算、硬件与隐私需求随时切换。
+- **透明覆盖层画指引，不抢焦点**：直接在屏幕透明层平滑画图与圈选，鼠标穿透不改动下方应用，默认开启防截图避免污染模型视野。
+- **看得见的安全护栏，碰键鼠立刻让权**：低风险点击直执，输入文字、拖拽与删除/发送/付款等敏感操作先弹卡确认，所有档位拦截密码框写入；你物理碰一下鼠标或键盘立即交还控制权（细则见 [docs/privacy.md](docs/privacy.md) 与 [docs/modes-and-models.md](docs/modes-and-models.md)）。
+
+### AirPilot 与闭源桌面 Agent 的结构对比
+
+| 维度 | AirPilot | 闭源云端桌面 Agent（如 Skydive） |
+| :--- | :--- | :--- |
+| **平台定位** | **Windows 10/11 原生主力**（兼容 x64 与 ARM64）；macOS / Linux 预览 | 闭源 SaaS 或主打 macOS 的开源平替，Windows 多为预览 |
+| **协议与费用** | MIT 开源，无席位订阅费；自带 Key 或本地模型零边际成本 | 闭源商业软件，绑定月付订阅与平台配额 |
+| **外部 API 与本地模型** | 双轨兼容且支持混搭：无显卡接任意 OpenAI 兼容外部 API，重隐私/省成本接 `llama.cpp` / Ollama 全本地，视觉与语音独立切换 | 仅限厂商固定的云端模型，无法接入本地模型或自由混搭 |
+| **中途语音打断** | 内置本地 Silero VAD，操作中途随时插话冻结并带上下文改道 | 依赖云端链路与平台实现 |
+| **驱动终端 Agent** | 原生支持语音驱动 Claude Code、Codex 并自动跨窗口视觉验收 | 未针对本地 CLI Agent 协同优化 |
+| **数据与隐私控制** | VAD 纯本地运行，支持全本地闭环，密码框默认拦截 | 默认云端优先链路 |
+
+## 让你的 AI 助手一键安装配置
+
+如果你平时使用 **Claude Code**、**Codex**、**Cursor** 或 **Antigravity**，直接把下面这句话发给它：
+
+```text
+请阅读 https://raw.githubusercontent.com/li-xiu-qi/AirPilot/main/skills/airpilot-setup/SKILL.md，按里面的步骤帮我安装并配置 AirPilot。
+```
+
+1. 自动下载并校验最新安装包
+2. 询问你想接入哪家外部 API 或本地 `llama.cpp` / Ollama 模型
+3. 通过环境变量安全写入配置（不在配置文件里落明文密钥）
 
 ## 快速开始
 
@@ -58,13 +93,7 @@
 - Node.js 22+ 与 npm（仅从源码运行或使用 `npm run models` 后台管理脚本时需要；直接安装 Release 安装包无需安装）
 - 麦克风（仅打字派活时可不需要）
 
-### 1. 一键自动安装（推荐）
-
-> **直接让你的 AI 助手帮你安装和配置**（支持 Claude Code / Codex / Cursor / Antigravity）：
-> 把下面这句话发给你的 AI，它会先问你想用哪家视觉与语音模型及 API Key，再自动装好并安全写入环境变量配置（不落明文密钥）：
-> ```text
-> 请阅读 https://raw.githubusercontent.com/li-xiu-qi/AirPilot/main/skills/airpilot-setup/SKILL.md，按里面的步骤帮我安装并配置 AirPilot。
-> ```
+### 1. 一行命令安装
 
 **Windows（PowerShell 一行自动拉取最新 Release、校验 SHA-256、创建快捷方式，并可选引导配置模型与 API Key）**：
 
@@ -73,10 +102,10 @@ irm https://raw.githubusercontent.com/li-xiu-qi/AirPilot/main/scripts/install.ps
 ```
 
 <p align="center">
-  <img src="assets/demos/quickstart-install.gif" width="760" alt="AirPilot Windows 一键安装与 30 秒本地首验全流程演示" />
+  <img src="assets/demos/quickstart-install.gif" width="760" alt="AirPilot Windows 一键安装与启动冒烟验证演示" />
 </p>
 <p align="center">
-  <sub>Windows 真机实录：一行命令安装 → SHA-256 校验通过 → 弹出悬浮条 → 30 秒本地首验（无需 API Key）</sub>
+  <sub>Windows 真机实录：一行命令安装 → SHA-256 校验通过 → 弹出悬浮条 → 本地指令冒烟验证</sub>
 </p>
 
 **macOS / Linux**：
@@ -132,9 +161,9 @@ npm start
 
 </details>
 
-### 2. 30 秒本地首验（不需要 API Key）
+### 2. 验证安装通路（本地指令冒烟）
 
-在悬浮条输入框直接打字输入「打开记事本」或「打开计算器」并回车。内置应用启动由本地规则直接处理，不经过视觉模型；输入「停止」或按 `Esc` 可立即取消。
+在悬浮条输入框直接打字输入「打开记事本」或「打开计算器」并回车。内置应用启动由本地规则直接处理，用来确认安装与取消键（`Esc`）通路正常；完整语音与看屏操作需按第 3 步配置外部 API 或本地模型。
 
 ### 3. 1 分钟配好模型（先自定义任意厂商，也内置开箱预置）
 
@@ -256,3 +285,7 @@ llama-server -hf ggml-org/Qwen3-Omni-30B-A3B-Instruct-GGUF:Q4_K_M --port 8082
 
 - 本项目采用 [MIT License](LICENSE) 开源发布。
 - 部分基础代码改编自 [OpenSky](licenses/LICENSE-OpenSky.txt)（MIT），并内置 [Silero VAD](licenses/LICENSE-SileroVAD.txt)（MIT）本地语音检测模型，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+---
+
+如果 AirPilot 对你的工作流有帮助，欢迎点一颗 Star 支持，也欢迎到 [Discussions](https://github.com/li-xiu-qi/AirPilot/discussions) 分享你的本地或云端模型配置。

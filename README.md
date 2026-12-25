@@ -1,14 +1,26 @@
 <div align="center">
   <img src="assets/airpilot.png" width="96" alt="AirPilot Logo" />
   <h1>AirPilot</h1>
-  <p><strong>Open-source Windows desktop agent — talk to your PC, interrupt anytime, run with local or cloud vision models.</strong></p>
+  <p><strong>Windows-first open-source alternative to OpenAI Skydive. Talk, interrupt mid-task, and drive Claude Code, Codex &amp; any desktop app.</strong></p>
 
   <p>
     <a href="https://github.com/li-xiu-qi/AirPilot/actions/workflows/ci.yml"><img src="https://github.com/li-xiu-qi/AirPilot/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <a href="https://github.com/li-xiu-qi/AirPilot/releases/latest"><img src="https://img.shields.io/badge/Release-v0.1.0-2563EB.svg" alt="Release: v0.1.0" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
-    <img src="https://img.shields.io/badge/Windows-10%2F11-0078D6.svg" alt="Platform: Windows 10/11" />
+    <img src="https://img.shields.io/badge/Windows-10%2F11%20(Primary)-0078D6.svg" alt="Platform: Windows 10/11 Primary" />
     <img src="https://img.shields.io/badge/macOS%20%26%20Linux-Preview-6E7781.svg" alt="macOS and Linux: Preview" />
+  </p>
+
+  <p>
+    <a href="https://github.com/li-xiu-qi/AirPilot/releases/latest/download/AirPilot-0.1.0-win-x64.exe"><img src="https://img.shields.io/badge/Download-AirPilot%20for%20Windows%20(.exe)-0078D6?style=for-the-badge&amp;logo=windows11&amp;logoColor=white" alt="Download AirPilot for Windows" /></a>
+  </p>
+
+  <p>
+    <a href="#install-with-your-ai-agent">Install with AI Agent</a> ·
+    <a href="#quick-start">One-Line Install</a> ·
+    <a href="https://github.com/li-xiu-qi/AirPilot/releases/latest">All Releases</a> ·
+    <a href="docs/model-setup.md">Model Setup</a> ·
+    <a href="https://github.com/li-xiu-qi/AirPilot/discussions">Discussions</a>
   </p>
 
   <p>
@@ -18,11 +30,11 @@
 
 ---
 
-**AirPilot** is a lightweight, open-source Windows desktop agent built as a local-first alternative to closed, subscription-based desktop agents (such as OpenAI Skydive). It runs as a minimal floating bar with on-device Silero VAD, full-duplex voice barge-in, and a transparent drawing overlay, executing real desktop actions through a ReAct observe-act-verify loop. Bring your own API key or connect local model servers with no subscription lock-in or platform usage quotas.
+Closed desktop agents (like OpenAI Skydive) lock you into monthly subscriptions and fixed cloud models, while most open-source clones treat Windows as an afterthought. **AirPilot** is built **Windows-first**: a lightweight floating voice bar that lets you talk to control your PC, interrupt and redirect mid-task without starting over, and drive Claude Code, Codex, and any desktop app hands-free. **External APIs and local models work side-by-side**: start on any laptop with DeepSeek, Kimi, Qwen, StepFun, or OpenAI, run 100% locally via `llama.cpp` / Ollama for privacy and zero API cost, or mix cloud and local freely.
 
 ## Demo Showcase
 
-All demos below were recorded directly on Windows using AirPilot's floating voice bar.
+All 7 demos below were recorded live on Windows using AirPilot's floating voice bar.
 
 <p align="center">
   <img src="assets/demos/case1-interactive-hut.gif" width="800" alt="AirPilot live voice drawing and barge-in demo: drawing a hut, interrupting mid-task to change to a river and add a sun" />
@@ -44,11 +56,34 @@ All demos below were recorded directly on Windows using AirPilot's floating voic
 
 ## Why AirPilot
 
-- **Full-Duplex Voice & Live Barge-in**: In the default cascaded full-duplex mode, bundled on-device **Silero VAD** confirms speech onset after two 32 ms frames (~64 ms audio window) and immediately freezes further GUI action dispatch while releasing held inputs, without cancelling the task (recoverable on false triggers). Mid-flight changes carry context into the new instruction. Spoken stop commands take effect after end-of-speech detection and ASR transcription while keeping the mic listening; typing a stop command or pressing `Esc` stops locally without waiting for ASR.
-- **BYOK & Model Freedom**: No monthly subscription seat and no platform-imposed usage quotas. Speech-to-text points to a local ASR endpoint by default (self-hosted, optional for text-only use), and vision models work with any OpenAI-compatible multimodal endpoint — cloud APIs billed by token or local llama.cpp / Ollama servers.
-- **Transparent Drawing Overlay**: Renders smooth vector sketches and screen highlights (`draw` / `draw_batch`) on a click-through transparent layer without stealing window focus or modifying underlying apps. Capture protection is enabled by default so drawn cues stay out of model screenshots.
-- **Safety Guardrails by Default (guardrails, not a sandbox)**: Defaults to low-risk auto-approve (`low_risk`), where normal clicks, non-sensitive double-clicks, scrolling, and overlay drawing run directly while typing, dragging, right-clicks, and hotkeys ask first. Switch to always-confirm (`always`) or session-scoped approval (`session`, where whitelisted hotkeys are authorized as a category for the listening session). Password fields, non-whitelisted keys, and sensitive keywords (delete, send, pay) are guarded across all tiers. During task execution, a scoped low-level input monitor distinguishes physical keyboard/mouse input from synthetic actions and yields control immediately without logging keystrokes.
-- **Windows Native & Automation-Ready**: Supports both background window clicks and smooth cursor takeover, plus an opt-in local CLI/HTTP control bridge (`node src/cli.js`) for scripted testing and screen recording.
+- **Interrupt mid-task without starting over**: Bundled on-device Silero VAD detects your voice immediately, freezes queued GUI actions, and carries context when you change your mind mid-flight — say *"stop"* or press `Esc` anytime.
+- **Hands-free voice controller for Claude Code, Codex & desktop apps**: Speak a goal to your terminal agent; when Edge or LibreOffice Calc pops open with the result, AirPilot automatically follows the new window, verifies the output visually, and reports back by voice.
+- **External APIs + local models, freely mix-and-match**: MIT licensed with zero seat fees or platform quotas. **No GPU required to start** — plug in any OpenAI-compatible vision API (DeepSeek, Kimi, Qwen, StepFun, OpenAI) and pay only for what you use. **Go 100% local for privacy and zero API cost** — run vision and ASR locally via `llama.cpp` / Ollama so screen frames and audio stay on your machine. **Decoupled vision & voice** — freely combine local VAD, cloud or local vision, and local ASR or native real-time voice (MiniCPM-o 5.5, Qwen-Omni, StepAudio 2.5, OpenAI Realtime) to match your hardware, budget, and privacy needs.
+- **Click-through transparent overlay**: Draw sketches and visual callouts directly on screen without stealing focus or modifying underlying apps, with capture protection enabled by default.
+- **Visible guardrails & instant human takeover**: Low-risk clicks run smoothly while typing, dragging, and sensitive actions (delete, send, pay) ask first; password fields are always blocked, and touching your physical mouse or keyboard yields control immediately (see [docs/privacy.md](docs/privacy.md) and [docs/modes-and-models.md](docs/modes-and-models.md)).
+
+### AirPilot vs. Closed Desktop Agents
+
+| Dimension | AirPilot | Closed SaaS Agents (e.g., Skydive) |
+| :--- | :--- | :--- |
+| **Platform Focus** | **Windows 10/11 primary** (native x64 + ARM64 compatible); macOS & Linux preview | Closed SaaS / macOS-first alternatives treat Windows as preview |
+| **License & Cost** | MIT open source; bring your own API key or run locally | Closed source; tied to monthly subscription & quotas |
+| **External APIs & Local Models** | Dual-track & hybrid: start on any laptop with external OpenAI-compatible APIs, run 100% local via `llama.cpp` / Ollama, or mix vision & voice freely | Fixed cloud models only; no local model or hybrid option |
+| **Mid-Task Barge-In** | Local Silero VAD interrupts and redirects mid-action with context | Cloud-dependent; varies by plan |
+| **Terminal Agent Driving** | Native voice front-end for Claude Code, Codex & cross-app window verification | Not tailored for local CLI agents |
+| **Data Control** | VAD runs on-device; optional 100% local stack; password fields blocked | Cloud-first execution pipeline |
+
+## Install with Your AI Agent
+
+Already use **Claude Code**, **Codex**, **Cursor**, or **Antigravity**? Paste this prompt into your agent:
+
+```text
+Read https://raw.githubusercontent.com/li-xiu-qi/AirPilot/main/skills/airpilot-setup/SKILL.md and follow it to install and configure AirPilot for me.
+```
+
+1. Installs the latest verified Windows/macOS/Linux build
+2. Asks which external API or local `llama.cpp` / Ollama models you want to use
+3. Configures `settings.json` safely using environment variables (never writes plaintext secrets)
 
 ## Quick Start
 
@@ -58,13 +93,7 @@ All demos below were recorded directly on Windows using AirPilot's floating voic
 - Node.js 22+ and npm *(only needed when running from source or using `npm run models`; not required for Release installers)*
 - A microphone (optional for text-only use)
 
-### 1. One-Line Install (Recommended)
-
-> **Let your AI agent install & configure AirPilot for you** (Claude Code, Codex, Cursor, Antigravity):
-> Send this prompt to your AI — it will ask which model & API key you want to use, install AirPilot, and configure `settings.json` safely using environment variables:
-> ```text
-> Read https://raw.githubusercontent.com/li-xiu-qi/AirPilot/main/skills/airpilot-setup/SKILL.md and follow it to install and configure AirPilot for me.
-> ```
+### 1. One-Line Install
 
 **Windows (PowerShell — downloads the latest Release, verifies SHA-256, creates shortcuts, and optionally guides you through Vision & Voice API key setup)**:
 
@@ -76,7 +105,7 @@ irm https://raw.githubusercontent.com/li-xiu-qi/AirPilot/main/scripts/install.ps
   <img src="assets/demos/quickstart-install.gif" width="760" alt="AirPilot Windows Quick Start: one-line install, SHA-256 verification, floating bar launch, and local Notepad check" />
 </p>
 <p align="center">
-  <sub>Real Windows walkthrough: one-line install -> SHA-256 verified -> launch floating bar -> 30-second local check (no API key needed)</sub>
+  <sub>Real Windows walkthrough: one-line install -> SHA-256 verified -> launch floating bar -> local Notepad smoke check</sub>
 </p>
 
 **macOS / Linux**:
@@ -132,9 +161,9 @@ npm start
 
 </details>
 
-### 2. 30-Second Local Check (No API Key Needed)
+### 2. Verify Installation (Local Smoke Check)
 
-Type `打开记事本` (open Notepad) or `打开计算器` (open Calculator) in the floating bar and press `Enter`. Built-in app launches are handled locally without calling a vision model; type `停止` or press `Esc` to cancel immediately.
+Type `打开记事本` (open Notepad) or `打开计算器` (open Calculator) in the floating bar and press `Enter`. Built-in app launches run locally to verify the floating bar and `Esc` cancel path; configure an external API or local model in Step 3 for full voice and vision desktop control.
 
 ### 3. 1-Minute Model Setup (Custom OpenAI-Compatible or Built-in Presets)
 
@@ -256,3 +285,7 @@ Full details, including optional realtime voice behavior, are documented in [Pri
 
 - Released under the [MIT License](LICENSE).
 - Built with adaptations from [OpenSky](licenses/LICENSE-OpenSky.txt) (MIT) and bundled with [Silero VAD](licenses/LICENSE-SileroVAD.txt) (MIT). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for details.
+
+---
+
+If AirPilot helps your workflow, consider giving it a Star on GitHub or sharing your model setup in [Discussions](https://github.com/li-xiu-qi/AirPilot/discussions).

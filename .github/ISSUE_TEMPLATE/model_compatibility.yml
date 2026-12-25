@@ -1,0 +1,35 @@
+name: Model / Provider Compatibility
+description: Report test results or request support for a vision, ASR, or real-time voice model
+labels: ["model-compat"]
+body:
+  - type: input
+    id: provider
+    attributes:
+      label: Provider / Runtime
+      placeholder: "e.g., llama.cpp, Ollama, vLLM, OpenRouter, Qwen, StepFun"
+    validations:
+      required: true
+  - type: input
+    id: model-id
+    attributes:
+      label: Model Name / ID
+      placeholder: "e.g., Qwen3-VL-30B-A3B, DeepSeek-VL, MiniCPM-o-4.5"
+    validations:
+      required: true
+  - type: dropdown
+    id: role
+    attributes:
+      label: Role in AirPilot
+      options:
+        - Vision / Policy (GUI grounding & planning)
+        - Local ASR (Speech-to-Text)
+        - Real-Time Voice (Full-Duplex WebSocket)
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Observation / Config Notes
+      description: Does it work out of the box, require JSON protocol, or fail with a specific error? (Do not include API keys.)
+    validations:
+      required: true

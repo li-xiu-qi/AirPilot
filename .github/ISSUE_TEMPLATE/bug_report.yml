@@ -1,0 +1,42 @@
+name: Bug Report
+description: Report a reproducible bug in AirPilot
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the expected behavior and what actually happened.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Launch AirPilot...
+        2. Switch mode / model to...
+        3. Say or type...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: AirPilot Version & OS
+      placeholder: "e.g., v0.1.0, Windows 11 24H2 (x64)"
+    validations:
+      required: true
+  - type: input
+    id: models
+    attributes:
+      label: Vision & Voice Models Used
+      placeholder: "e.g., DeepSeek vision + local Silero VAD / MiniCPM-o 5.5"
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs or Screenshots
+      description: Please remove any API keys or personal paths before posting.
+    validations:
+      required: false
