@@ -206,12 +206,15 @@ class RealtimeVoiceManager {
       return;
     }
     if (msg.type === "tool_call") {
-      Promise.resolve()
-        .then(() => this._handleToolCall(msg.name, msg.arguments || {}))
+      const child = this.child;
+      if (!this.active || !this.ready || this.stopping || !child) return;
+      this._handleToolCall(msg.name, msg.arguments || {})
         .then((result) => {
+          if (this.child !== child) return;
           this._sendToChild({ type: "tool_result", callId: msg.callId, result: result || { status: "ok" } });
         })
         .catch((e) => {
+          if (this.child !== child) return;
           this._sendToChild({ type: "tool_result", callId: msg.callId, result: { status: "error", message: String(e?.message || e).slice(0, 120) } });
         });
       return;
@@ -427,10 +430,11 @@ class RealtimeVoiceManager {
   async _handleToolCall(name, args) {
     this.metrics.toolCalls.push(name);
     if (name === "dispatch_task") {
-      if (this.isLive && this.deps.hasPendingConfirm?.()) {
+      if (this.deps.hasPendingConfirm?.()) {
         return { status: "ignored", message: "请先在电脑上处理当前确认提示，语音不能代为批准。" };
       }
-      const task = String(args.task || "").trim().slice(0, 300);
+      const task = typeof args.task === "string" ? args.task.trim() : "";
+      if (task.length > 300) return { status: "ignored", message: "任务超过 300 字，请缩短后重新下达。未执行任何操作。" };
       if (!task) return { status: "ignored", message: "没有明确的任务目标，本次未派活。" };
       this.voicePaused = false;
       this._speechToolSeen = true;
@@ -528,15 +532,14 @@ class RealtimeVoiceManager {
 
   // 任务结束回灌：只处理本次实时前台派出的当前任务，事实驱动，不写死成功话术
   onTaskResult(instruction, target, result, token) {
-    this._clearConfirmTimers();
     if (!this.active || !this.ready || !result) return;
     const disp = this._activeDispatch;
     if (!disp) return;
     const sameTask = token ? token === disp.token : instruction === disp.instruction;
-    if (!sameTask) return; // 旧任务/被取代任务的迟到收尾不回灌，避免干扰新任务
+    if (!sameTask || disp.stopped) return;
+    this._clearConfirmTimers();
 
     if (result.cancelled) {
-      if (disp.stopped) return; // 急停工具结果已即时告知模型，不再重复事件
       if (!this.voiceOut) {
         this.deps.setStatus("任务已取消", instruction.slice(0, 30));
         return;
@@ -569,11 +572,14 @@ class RealtimeVoiceManager {
   }
 
   async _reportSuccessResult(instruction, target, result) {
-    let summary = "";
-    try {
-      summary = await this.summarizeScreen(instruction, target);
-    } catch {}
-    if (!this.active || !this.ready) return;
+    const dispatch = this._activeDispatch;
+    let summary = typeof result.message === "string" ? result.message.trim() : "";
+    if (!summary) {
+      try {
+        summary = await this.summarizeScreen(instruction, target);
+      } catch {}
+    }
+    if (!this.active || !this.ready || this._activeDispatch !== dispatch || dispatch?.stopped) return;
     if (!summary) {
       const doneSteps = result.stats?.executedSteps?.length || (Array.isArray(result.steps) ? result.steps.length : 0);
       summary = `引擎判断操作已结束，共执行了 ${doneSteps} 个操作步骤，具体屏幕文字请核对当前画面`;
@@ -583,7 +589,7 @@ class RealtimeVoiceManager {
       return;
     }
     const content =
-      `【后台任务结束】用户任务「${instruction.slice(0, 60)}」的后台执行已结束，当前屏幕真实结果摘要：「${summary.slice(0, 200)}」。` +
+      `【后台任务结束】用户任务「${instruction.slice(0, 60)}」的后台执行已结束，任务结果摘要：「${summary.slice(0, 200)}」。` +
       "请严格只依据这句摘要，用一句 15 到 20 字的中文口语告诉用户实际结果，不要添加摘要里没有的细节。";
     this.metrics.standaloneSent.push(content);
     this._sendStandalone(content, "task_result");

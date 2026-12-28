@@ -135,7 +135,6 @@ function load() {
     for (const [id, k] of Object.entries(raw.profileKeys))
       if (typeof k === "string" && k) inlineKeys[id] = k;
   const profileKeys = { ...inlineKeys, ...decryptKeys(raw.encryptedProfileKeys) };
-  if (!raw.profiles) Object.assign(profileKeys, legacyPlain);
   cfg = normalizeSettings({ ...raw, ...legacyPlain, profileKeys });
   overlayManager.setCaptureProtection(cfg.overlayCaptureProtection !== false);
   // 首次启动无用户 settings.json 时按 config.example.json 初始化并落盘，后续手改与 GUI 保存互通
@@ -327,7 +326,7 @@ const session = new DuplexSession({
   onChange: () => pushState(),
   onTaskResult: (instruction, target, result, token) => {
     // 主动取消/停止或用户明确点「拒绝」不弹失败恢复条；其余失败按 failureKind 给出对应提示
-    if (result.ok || result.cancelled || result.failureKind === "user_denied") lastFailure = null;
+    if (result.ok || result.clarification || result.cancelled || result.failureKind === "user_denied") lastFailure = null;
     else lastFailure = { instruction, target, failureKind: result.failureKind || "error" };
     if (cfg.recordTrajectories === true) recordTrajectoryLocal(instruction, result);
     realtimeManager?.onTaskResult(instruction, target, result, token);
@@ -501,10 +500,8 @@ const io = {
     const open = launchName(instruction);
     // 非 Windows 平台走对应平台驱动的应用启动（macOS open -a / Linux xdg-open），不走 Windows 专属脚本
     if (process.platform !== "win32") {
-      if (open === "filehelper" || (!open && /文件(?:传输)?助手/.test(instruction))) {
-        return { handled: true, ok: false, message: "文件传输助手内置定位仅在 Windows 支持，请手动打开应用后下达视觉任务" };
-      }
-      const targetApp = open || requestedApp(instruction);
+      if (open === "filehelper") return { handled: false };
+      const targetApp = open;
       if (!targetApp) return { handled: false };
       if (test) return { handled: true, ok: false, message: "测试环境不启动程序" };
       token.check();
@@ -540,11 +537,10 @@ const io = {
         return { handled: true, ok: true, message: "已请求打开 " + wanted };
       }
     }
-    if (!open && /^(?:请|帮我|请帮我)?(?:打开|启动).*文件(?:传输)?助手/.test(instruction))
-      return { handled: true, ok: false, message: "请说“打开微信文件传输助手”" };
     if (open) {
       if (test) return { handled: true, ok: false, message: "测试环境不启动程序" };
       const { openWindowsApp } = require("./windows-apps");
+      token.check();
       await openWindowsApp(open);
       token.check();
       return { handled: true, ok: true, message: "已请求打开 " + open };
@@ -749,7 +745,7 @@ async function ui(op, v) {
       pushState();
       const targets = v?.profileId
         ? [v.profileId]
-        : [...new Set([cfg.roles.asr, cfg.roles.policy])];
+        : [...new Set([c.roles.asr, c.roles.policy])];
       await Promise.all(
         targets.map(async (id) => {
           try {

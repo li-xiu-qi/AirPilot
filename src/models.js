@@ -138,10 +138,12 @@ function normalizeSettings(raw = {}) {
   for (const [id, p] of Object.entries(builtIn)) if (!profiles[id]) profiles[id] = p;
 
   const profileKeys = {};
-  // 旧三密钥映射到默认档案
-  if (raw.asrKey) profileKeys["local-asr"] = raw.asrKey;
-  if (raw.visionKey) profileKeys["local-vision"] = raw.visionKey;
-  if (raw.kimiKey) profileKeys.kimi = raw.kimiKey;
+  // 顶层字段在多档案配置中只是当前角色的兼容镜像，不属于默认档案。
+  if (!raw.profiles || !raw.profileKeys) {
+    if (raw.asrKey) profileKeys["local-asr"] = raw.asrKey;
+    if (raw.visionKey) profileKeys["local-vision"] = raw.visionKey;
+    if (raw.kimiKey) profileKeys.kimi = raw.kimiKey;
+  }
   if (raw.profileKeys && typeof raw.profileKeys === "object")
     for (const [id, k] of Object.entries(raw.profileKeys))
       if (profiles[id] && typeof k === "string" && k) profileKeys[id] = k;
@@ -232,7 +234,16 @@ function buildSettings(current, v = {}, extraSecrets = {}) {
     raw.profiles = merged;
   }
   const next = normalizeSettings(raw);
-  // 密码型密钥框留空代表保留原密钥，显式写入才覆盖
+  // 保存和测试连接共用此边界；目标变更时不能把旧凭证交给新服务。
+  for (const [id, profile] of Object.entries(next.profiles)) {
+    const before = current.profiles?.[id];
+    if (!before) continue;
+    if (before.url !== profile.url || before.provider !== profile.provider || before.kind !== profile.kind) {
+      delete next.profileKeys[id];
+      if (profile.apiKeyEnv === before.apiKeyEnv) delete profile.apiKeyEnv;
+    }
+  }
+  // 同一服务留空保留，用户显式填写的密钥属于新目标。
   if (v.secrets && typeof v.secrets === "object") {
     for (const [id, val] of Object.entries(v.secrets)) {
       if (!next.profiles[id]) continue;
@@ -243,8 +254,6 @@ function buildSettings(current, v = {}, extraSecrets = {}) {
   for (const [id, val] of Object.entries(extraSecrets || {})) {
     if (next.profiles[id]) next.profileKeys[id] = val;
   }
-  // 若当前引用的角色档案换了地址但用户没提供新密钥，清理不再适用的密钥由 buildSettings 的调用方决定；
-  // 这里采用「同档案改地址默认保留密钥」的直观语义（本机/云端同源），可在界面勾选清除。
   for (const role of ["asr", "policy"]) {
     const ep = next.profiles[next.roles[role]];
     if (!ep) throw Error("环节 " + role + " 未绑定模型档案");

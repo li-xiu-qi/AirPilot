@@ -5755,3 +5755,163 @@ test("GPT-Live 委派由已选视觉策略判断，澄清不执行动作或触�
   await engine.runTask({ instruction: "打开微信", target });
   assert.deepEqual([requests, launches, actions], [1, 1, 0]);
 });
+
+test("密钥只属于原档案的服务，切换服务或地址不继承旧凭证", () => {
+  const id = "realtime-o5";
+  const cfg = models.normalizeSettings({
+    profiles: { [id]: { kind: "realtime", provider: "modelbest", apiKeyEnv: "TEST_RT_KEY" } },
+    profileKeys: { [id]: "old-voice", deepseek: "old-policy" },
+  });
+  const saved = models.buildSettings(cfg, { profiles: cfg.profiles });
+  assert.equal(saved.profileKeys[id], "old-voice");
+  assert.equal(saved.profiles[id].apiKeyEnv, "TEST_RT_KEY");
+  assert.equal(saved.profileKeys["local-vision"], undefined);
+  const profiles = {
+    [id]: { kind: "realtime", provider: "gpt_live", apiKeyEnv: "TEST_RT_KEY" },
+    deepseek: { ...cfg.profiles.deepseek, url: "https://example.org/v1" },
+  };
+  const changed = models.buildSettings(saved, { profiles });
+  for (const key of [id, "deepseek"]) {
+    assert.equal(changed.profileKeys[key], undefined);
+    assert.equal(changed.profiles[key].apiKeyEnv, undefined);
+  }
+  assert.equal(models.resolveRole(changed, "policy").key, "");
+  assert.equal(models.buildSettings(saved, { profiles, secrets: { [id]: "new-voice" } }).profileKeys[id], "new-voice");
+  assert.equal(saved.profileKeys[id], "old-voice");
+});
+
+test("兼容实时语音：24 kHz PCM16 与播放器波形、跨块重采样及工具去重", async () => {
+  const { OpenAIRealtimeClient } = require("../src/openai-rt-front");
+  const { O5FrontClient } = require("../src/o5-front");
+  const { resample } = require("../src/rt-pcm");
+  const calls = [], frames = [], sent = [];
+  const opts = {
+    onToolCall: async ({ name }) => { calls.push(name); return { status: "accepted" }; },
+    onEvent: (type, fields) => { if (type === "audio") frames.push(fields); },
+  };
+  const rt = new OpenAIRealtimeClient(opts);
+  rt._connectOnce = async () => { rt.ready = true; };
+  rt._sendJson = (msg) => sent.push(msg);
+  await rt.connect();
+  const data = Buffer.from([0, 64, 0, 128, 0, 32, 0, 0]);
+  rt.pushPcm16(data.subarray(0, 2));
+  rt.pushPcm16(data.subarray(2));
+  const bytes = Buffer.concat(sent.map((msg) => Buffer.from(msg.audio, "base64")));
+  assert.equal(bytes.length, 12);
+  assert.deepEqual(bytes, resample(data, { phase: 0 }));
+  rt._handleServerEvent({ type: "response.output_audio.delta", delta: data.toString("base64") });
+  assert.deepEqual([...decodeF32(frames[0].audio)], [0.5, -1, 0.25, 0]);
+  assert.equal(frames[0].durationSec, 4 / 24000);
+  const o5 = new O5FrontClient(opts);
+  o5.send = () => true;
+  for (let i = 0; i < 2; i++) {
+    const call = { name: "dispatch_task", arguments: JSON.stringify({ task: "看一下报表" }) };
+    rt._handleServerEvent({ type: "response.function_call_arguments.done", call_id: "same", ...call });
+    o5._handleMessage({ type: "response.tool_call.done", tool_call_id: "same", call });
+  }
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls, ["dispatch_task", "dispatch_task"]);
+});
+
+test("实时网关拒绝初始化时不可误报就绪", async (t) => {
+  const { OpenAIRealtimeClient } = require("../src/openai-rt-front");
+  const { port } = await mockVoiceServer(t, (_, send) => {
+    send({ type: "session.created" });
+    send({ type: "error", error: { message: "unsupported" } });
+  });
+  const client = new OpenAIRealtimeClient({ url: "ws://127.0.0.1:" + port, maxRetries: 0 });
+  t.after(() => client.close());
+  await assert.rejects(client.connect(), /配置失败/);
+  assert.equal(client.ready, false);
+});
+
+test("实时结果优先使用执行模型反馈，旧任务迟到的截图摘要不会串到新任务", async () => {
+  const { RealtimeVoiceManager } = require("../src/realtime-voice");
+  const mgr = new RealtimeVoiceManager({});
+  mgr.active = mgr.ready = true;
+  const sent = [];
+  mgr._sendStandalone = (text) => sent.push(text);
+  let complete;
+  mgr.summarizeScreen = () => new Promise((resolve) => { complete = resolve; });
+  mgr._activeDispatch = { token: 1 };
+  mgr.onTaskResult("报表", null, { ok: true, message: "本周共三单" }, 1);
+  assert.equal(complete, undefined);
+  assert.match(sent[0], /本周共三单/);
+  mgr.onTaskResult("报表", null, { ok: true }, 1);
+  mgr._activeDispatch = { token: 2 };
+  complete("已过时的内容");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(sent.length, 1);
+});
+
+test("超长指令不能截掉尾部约束后执行", async () => {
+  const { RealtimeVoiceManager } = require("../src/realtime-voice");
+  const { DuplexSession } = require("../src/duplex");
+  const text = "整理" + "字".repeat(405) + "但不要发送";
+  const mgr = new RealtimeVoiceManager({ launchTask: () => assert.fail("不应派活") });
+  assert.equal((await mgr._handleToolCall("dispatch_task", { task: text })).status, "ignored");
+  const session = new DuplexSession({ getConfig: () => models.normalizeSettings({}) });
+  session.setStatus = () => {};
+  assert.equal((await session.submitText(text)).ok, false);
+  assert.equal(session.active, null);
+});
+
+test("普通文字任务也可由视觉模型先追问，不执行点击", async (t) => {
+  const io = makeFakeIO({ version: 1, focused: true });
+  let actions = 0;
+  io.executeAction = async () => { actions++; };
+  const engine = makeEngineWithCfg(t, {
+    io,
+    responder: () => ({ action: "done", text: "待澄清：请指定目标文件" }),
+  });
+  const result = await engine.runTask({ instruction: "把它发到文件传输助手", target: { h: 1, label: "MockWin" } });
+  assert.equal(result.clarification, true);
+  assert.equal(actions, 0);
+});
+
+test("模型只给坐标、引用示例、截断或同时声称完成时，不推断点击", () => {
+  const { parseResponse } = require("../src/protocols");
+  const click = { action: "click", x: 500, y: 500 };
+  const cut = textResp(JSON.stringify(click));
+  cut.choices[0].finish_reason = "length";
+  for (const response of [
+    textResp("(500,500)"), textResp("仅举例：" + JSON.stringify(click)),
+    textResp("[" + JSON.stringify(click) + ","), cut,
+    textResp(JSON.stringify([click, { action: "done" }])),
+    textResp(JSON.stringify({ ...click, done: true })),
+    textResp("action:LONG_PRESS point:500,500"),
+    fnResp("assist", { steps: [click, { action: "done" }] }),
+    fnResp("unknown", click),
+  ]) assert.throws(() => parseResponse(response, { protocol: "auto" }), (e) => e.kind === "FORMAT");
+  assert.deepEqual(parseResponse(textResp(JSON.stringify(click)), { protocol: "auto" }).steps, [click]);
+  const reply = parseResponse(textResp('[{"action":"done","text":"待澄清：哪个文件？"}]'), { protocol: "json" });
+  assert.equal(reply.message, "待澄清：哪个文件？");
+});
+
+test("动作不明确时请求模型重答，不能从示例里提取点击", async (t) => {
+  const io = makeFakeIO({ version: 1, focused: true });
+  let actions = 0, calls = 0;
+  io.executeAction = async () => { actions++; };
+  const engine = makeEngineWithCfg(t, {
+    io, cfgExtra: { maxFormatRetries: 1 },
+    responder: () => ++calls === 1 ? '示例：{"action":"click","x":500,"y":500}' : { action: "done", text: "待澄清：请指定文件" },
+  });
+  const result = await engine.runTask({ instruction: "整理这个", target: { h: 1, label: "MockWin" } });
+  assert.equal(result.clarification, true);
+  assert.deepEqual([calls, actions, result.stats.formatRetries], [2, 0, 1]);
+});
+
+test("未就绪或挂断时，语音子进程的迟到工具请求不能启动任务", async () => {
+  const { RealtimeVoiceManager } = require("../src/realtime-voice");
+  const mgr = new RealtimeVoiceManager({});
+  let calls = 0;
+  mgr._handleToolCall = async () => { calls++; };
+  mgr.child = { send() {} };
+  const event = { type: "tool_call", name: "dispatch_task", arguments: { task: "新建文档" } };
+  mgr.active = true;
+  mgr._onChildMessage(event);
+  mgr.ready = mgr.stopping = true;
+  mgr._onChildMessage(event);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls, 0);
+});

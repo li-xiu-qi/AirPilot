@@ -371,7 +371,11 @@ class DuplexSession {
   }
 
   async submitText(text, target = null) {
-    const clean = String(text || "").slice(0, 400).trim();
+    const clean = String(text || "").trim();
+    if (clean.length > 400) {
+      this.setStatus("指令过长", "请缩短至 400 字以内");
+      return { ok: false, reason: "指令过长" };
+    }
     if (!clean) return null;
     // 文字后到：作废尚未返回的旧语音转写与旧任务
     this.asrSeq++;

@@ -110,6 +110,7 @@ class O5FrontClient {
     this.ws = null;
     this.ready = false;
     this.closed = false;
+    this._handledCalls = new Set();
     this.seq = 0;
     this.pumpTimer = null;
     this._pcmChunks = [];
@@ -452,6 +453,8 @@ class O5FrontClient {
       return;
     }
     if (type === "response.tool_call.done") {
+      if (this.closed || !msg.tool_call_id || this._handledCalls.has(msg.tool_call_id)) return;
+      this._handledCalls.add(msg.tool_call_id);
       const call = msg.call || {};
       let args = call.arguments;
       if (typeof args === "string") {

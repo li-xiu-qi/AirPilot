@@ -5,23 +5,7 @@ const { isLocalWsUrl } = require("./openai-rt-front");
 
 const LIVE_URL = "wss://api.openai.com/v1/live/sessions";
 
-// 麦克风为 16 kHz。跨块保留上一个采样点和相位，按 3:2 插值到 Live 的 24 kHz。
-function resample(pcm, state) {
-  const out = Buffer.allocUnsafe(Math.ceil(pcm.length / 4 * 3) * 2);
-  let pos = 0;
-  for (let i = 0; i < pcm.length; i += 2) {
-    const sample = pcm.readInt16LE(i);
-    const prev = state.prev ?? sample;
-    while (state.phase < 3) {
-      out.writeInt16LE(Math.round(prev + (sample - prev) * state.phase / 3), pos);
-      pos += 2;
-      state.phase += 2;
-    }
-    state.phase -= 3;
-    state.prev = sample;
-  }
-  return out.subarray(0, pos);
-}
+const { resample, playbackFrame } = require("./rt-pcm");
 
 const LIVE_INSTRUCTIONS = [
   "你是 AirPilot 的语音前台，用简短中文对话。只有明确的电脑操作、看屏、改口和任务控制请求才委派给客户端。",
@@ -108,11 +92,8 @@ class GPTLiveClient {
 
   handle(ev) {
     if (ev.type === "session.output_audio.delta" && this.voiceOut && typeof ev.delta === "string") {
-      const pcm = Buffer.from(ev.delta, "base64");
-      if (!pcm.length || pcm.length % 2) return;
-      const out = Buffer.allocUnsafe(pcm.length * 2);
-      for (let i = 0; i < pcm.length; i += 2) out.writeFloatLE(pcm.readInt16LE(i) / 32768, i * 2);
-      this.onEvent("audio", { audio: out.toString("base64"), durationSec: pcm.length / 48000, unitIndex: ++this.seq });
+      const frame = playbackFrame(ev.delta);
+      if (frame) this.onEvent("audio", { ...frame, unitIndex: ++this.seq });
     } else if (ev.type === "session.output_transcript.delta" && this.voiceOut && ev.delta) {
       this.onEvent("speech_text", { text: ev.delta });
     } else if (ev.type === "session.output_transcript.done") {

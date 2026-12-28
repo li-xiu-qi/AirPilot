@@ -298,7 +298,7 @@ function fromToolCall(call, opts) {
     if (typeof args?.goal === "string" && args.goal.trim()) r.goal = args.goal.trim().slice(0, 160);
     return r;
   }
-  if (["computer_use", "computer", "desktop", "computer_action", "browser_use"].includes(name) || args?.action || args?.type) {
+  if (["computer_use", "computer", "desktop", "computer_action", "browser_use"].includes(name) || (!name && (args?.action || args?.type))) {
     const list = Array.isArray(args) ? args : Array.isArray(args?.actions) ? args.actions : [args];
     const out = list.map((s) => normalizeAction(s, opts));
     const doneItem = out.find((x) => x.done && x.message);
@@ -314,8 +314,7 @@ function fromToolCall(call, opts) {
 
 function fromJsonPayload(obj, opts) {
   if (Array.isArray(obj)) {
-    const out = obj.map((s) => normalizeAction(s, opts));
-    return { steps: out.filter((x) => !x.done), done: out.some((x) => x.done) };
+    return fromJsonPayload({ steps: obj }, opts);
   }
   if (obj && typeof obj === "object") {
     if (Array.isArray(obj.steps) || Array.isArray(obj.actions)) {
@@ -331,6 +330,7 @@ function fromJsonPayload(obj, opts) {
       return r;
     }
     if (obj.done === true || obj.status === "done") {
+      if ((obj.action || obj.type || obj.op) && !normalizeAction(obj, opts).done) throw new ProtocolError("动作不能同时标记为完成");
       const rawMsg = obj.message ?? obj.summary ?? obj.text;
       const message = typeof rawMsg === "string" && rawMsg.trim() ? rawMsg.trim().slice(0, 1200) : "";
       return message ? { steps: [], done: true, message } : { steps: [], done: true };
@@ -350,53 +350,23 @@ function stripThink(text) {
   return String(text || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
 }
 
-function findJsonSlice(text) {
-  const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const body = fence ? fence[1].trim() : text.trim();
-  // 从首个 { 或 [ 起做括号配平扫描，避免贪心正则跨段误吞
-  for (let i = 0; i < body.length; i++) {
-    const ch = body[i];
-    if (ch !== "{" && ch !== "[") continue;
-    const close = ch === "{" ? "}" : "]";
-    let depth = 0, inStr = false, esc = false;
-    for (let j = i; j < body.length; j++) {
-      const c = body[j];
-      if (inStr) {
-        if (esc) esc = false;
-        else if (c === "\\") esc = true;
-        else if (c === '"') inStr = false;
-        continue;
-      }
-      if (c === '"') inStr = true;
-      else if (c === ch) depth++;
-      else if (c === close) {
-        depth--;
-        if (depth === 0) {
-          const slice = body.slice(i, j + 1);
-          try {
-            return JSON.parse(slice);
-          } catch {
-            try {
-              return JSON.parse(slice.replace(/,\s*([}\]])/g, "$1"));
-            } catch {}
-          }
-          break;
-        }
-      }
-    }
-  }
-  return null;
+// 只接收完整载荷，不能从普通解释、示例或残缺数组中挑出某个动作执行。
+function readJsonReply(text) {
+  const fence = text.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  const body = fence ? fence[1] : text;
+  if (!body.startsWith("{") && !body.startsWith("[")) return null;
+  return JSON.parse(body);
 }
 
 function fromGelab(text, opts) {
   const clean = stripThink(text);
-  const m = clean.match(/action\s*:\s*([a-zA-Z_]+)([^\n]*)/i);
+  const m = clean.match(/^action\s*:\s*([a-zA-Z_]+)([^\n]*)$/i);
   if (!m) return null;
   const act = m[1].toUpperCase();
   const rest = m[2];
   if (act === "FINISH" || act === "DONE" || act === "COMPLETE")
     return { steps: [], done: true };
-  if (act === "CLICK" || act === "TAP" || act === "LONG_PRESS") {
+  if (act === "CLICK" || act === "TAP") {
     const p = rest.match(/point\s*:\s*\(?\s*(-?\d+(?:\.\d+)?)\s*[,，]\s*(-?\d+(?:\.\d+)?)\s*\)?/) ||
       rest.match(/\(?\s*(-?\d+(?:\.\d+)?)\s*[,，]\s*(-?\d+(?:\.\d+)?)\s*\)?/);
     if (!p) throw new ProtocolError("GELab CLICK 缺少 point");
@@ -424,42 +394,32 @@ function fromGelab(text, opts) {
 
 // 从完整 chat/completions 响应解析统一结果 { steps, done, confidence? }
 function parseResponse(resp, opts = {}) {
+  const result = parsePayload(resp, opts);
+  if (result.done && result.steps.length) throw new ProtocolError("执行动作与完成信号必须分开返回");
+  return result;
+}
+
+function parsePayload(resp, opts) {
   const proto = PROTOCOLS.includes(opts.protocol) ? opts.protocol : "auto";
   const choice = resp?.choices?.[0];
   if (!choice) throw new ProtocolError("响应缺少 choices");
   const msg = choice.message || {};
   const finish = choice.finish_reason;
-  if (finish === "length" && !proto.includes("json")) {
-    // 截断回复仍然尝试从完整片段解析，失败再报格式错
-  }
+  if (finish === "length" || finish === "content_filter") throw new ProtocolError("模型回复不完整，请重新返回完整动作");
 
   const errors = [];
   if ((proto === "assist" || proto === "computer_use" || proto === "auto") && Array.isArray(msg.tool_calls) && msg.tool_calls.length) {
     // assist 严格沿用旧语义：恰好一次工具调用
-    if (proto === "assist" && (msg.tool_calls.length !== 1 || msg.tool_calls[0]?.function?.name !== "assist" || finish === "length")) {
+    if (proto === "assist" && (msg.tool_calls.length !== 1 || msg.tool_calls[0]?.function?.name !== "assist")) {
       throw new ProtocolError("模型未返回完整的操作建议");
     }
-    try {
-      if (msg.tool_calls.length === 1) {
-        const r = fromToolCall(msg.tool_calls[0], opts);
-        r.protocol = "tool:" + (msg.tool_calls[0]?.function?.name || "");
-        return r;
-      }
-      if (proto === "computer_use" || proto === "auto") {
-        const out = [];
-        let done = false;
-        for (const c of msg.tool_calls) {
-          const r = fromToolCall(c, opts);
-          out.push(...r.steps);
-          done = done || r.done;
-        }
-        return { steps: out, done, protocol: "tool:multi" };
-      }
-    } catch (e) {
-      if (e.kind === "UNSAFE") throw e;
-      errors.push(e.message);
-      if (proto === "assist" || proto === "computer_use") throw e;
+    if (msg.tool_calls.length === 1) {
+      const r = fromToolCall(msg.tool_calls[0], opts);
+      r.protocol = "tool:" + (msg.tool_calls[0]?.function?.name || "");
+      return r;
     }
+    const calls = msg.tool_calls.map((call) => fromToolCall(call, opts));
+    return { steps: calls.flatMap((r) => r.steps), done: calls.some((r) => r.done), protocol: "tool:multi" };
   }
   if (proto === "assist") throw new ProtocolError("模型未返回完整的操作建议");
 
@@ -469,7 +429,7 @@ function parseResponse(resp, opts = {}) {
   const attempts = [];
   if (proto === "auto" || proto === "computer_use" || proto === "json") {
     attempts.push(() => {
-      const m = text.match(/<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/i);
+      const m = text.match(/^<tool_call>\s*([\s\S]*?)\s*<\/tool_call>$/i);
       if (!m) return null;
       const inner = JSON.parse(m[1]);
       if (inner?.name) return fromToolCall(inner, opts);
@@ -478,20 +438,13 @@ function parseResponse(resp, opts = {}) {
   }
   if (proto === "auto" || proto === "json" || proto === "computer_use") {
     attempts.push(() => {
-      const j = findJsonSlice(text);
+      const j = readJsonReply(text);
       if (j == null) return null;
       return fromJsonPayload(j, opts);
     });
   }
   if (proto === "auto" || proto === "gelab") {
     attempts.push(() => fromGelab(text, opts));
-  }
-  if (proto === "auto" || proto === "json") {
-    attempts.push(() => {
-      const c = text.trim().match(/^\(?\s*(\d{1,4})\s*[,，]\s*(\d{1,4})\s*\)?$/);
-      if (!c) return null;
-      return fromJsonPayload({ action: "click", x: Number(c[1]), y: Number(c[2]) }, opts);
-    });
   }
   for (const fn of attempts) {
     try {

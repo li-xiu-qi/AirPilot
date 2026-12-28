@@ -481,7 +481,8 @@ function createControlBridge(deps) {
   }
 
   async function submitAndTrack(text, mode, { wait = false, timeoutMs = 60000 } = {}) {
-    const clean = String(text || "").slice(0, 400).trim();
+    const clean = String(text || "").trim();
+    if (clean.length > 400) throw httpError(400, "指令请缩短至 400 字以内");
     if (!clean) throw httpError(400, "指令文字不能为空");
     sync();
     const prevIds = new Set(tasks.map((t) => t.id));

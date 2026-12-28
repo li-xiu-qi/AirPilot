@@ -2,6 +2,7 @@
 // 适用于 OpenAI Realtime API、阿里云百炼 Qwen-Omni Realtime 及任意兼容 OpenAI Realtime 事件协议的本地/三方网关。
 // 与 o5-front.js 暴露完全一致的 5 个生命周期接口（connect / pushPcm16 / interruptPlayback / sendStandaloneEvent / close），
 // 严格沿用同一套 2 工具安全收敛边界（dispatch_task / stop_task），绝不暴露键鼠或确认放行工具。
+const { resample, playbackFrame } = require("./rt-pcm");
 const { RtWebSocket } = require("./rt-ws");
 const { FRONT_TOOLS, DEFAULT_ROLE_PROMPT, SILENT_ROLE_SUFFIX } = require("./o5-front");
 const FRONT_TOOL_NAMES = new Set(FRONT_TOOLS.map((t) => t.function.name));
@@ -61,6 +62,9 @@ class OpenAIRealtimeClient {
     this.ready = false;
     this.closed = false;
     this._chunkSeq = 0;
+    this._calls = new Set();
+    // 官方端点要求 24 kHz，其他兼容网关保留原有 16 kHz 输入约定。
+    this._inputRateState = null;
     this._suppressedRespIds = new Set();
     this._activeRespId = "";
     this._readyResolve = null;
@@ -79,6 +83,7 @@ class OpenAIRealtimeClient {
 
   async connect() {
     const wsUrl = buildRealtimeWsUrl(this.realtimeUrl, this.model);
+    this._inputRateState = new URL(wsUrl).origin === "wss://api.openai.com" ? { phase: 0 } : null;
     const headers = { "OpenAI-Beta": "realtime=v1" };
     if (this.apiKey) headers.Authorization = `Bearer ${this.apiKey}`;
 
@@ -109,9 +114,11 @@ class OpenAIRealtimeClient {
       this.ws = ws;
       this.ready = false;
       let settled = false;
+      const timeout = setTimeout(() => doneErr(Error("实时语音初始化超时")), 20000);
       const doneOk = () => {
         if (settled) return;
         settled = true;
+        clearTimeout(timeout);
         this.ready = true;
         this.onEvent("status", { state: "ready" });
         resolve();
@@ -119,6 +126,9 @@ class OpenAIRealtimeClient {
       const doneErr = (e) => {
         if (settled) return;
         settled = true;
+        clearTimeout(timeout);
+        if (this.ws === ws) this.ws = null;
+        ws.close();
         reject(e);
       };
       this._readyResolve = doneOk;
@@ -141,23 +151,25 @@ class OpenAIRealtimeClient {
       });
 
       ws.on("message", (data) => {
+        if (this.ws !== ws || this.closed) return;
         let ev;
         try {
           ev = JSON.parse(String(data));
         } catch {
           return;
         }
+        if (ev?.type === "error" && !settled) return doneErr(Error("实时语音会话配置失败"));
         this._handleServerEvent(ev);
       });
 
       ws.on("error", (err) => {
         if (!settled) doneErr(err);
-        else if (!this.closed) this.onEvent("session_error", { message: String(err?.message || err).slice(0, 120) });
+        else if (!this.closed && this.ws === ws) this.onEvent("session_error", { message: String(err?.message || err).slice(0, 120) });
       });
 
       ws.on("close", () => {
         if (!settled) doneErr(Error("实时语音连接在就绪前关闭"));
-        else if (!this.closed) this.onEvent("disconnected", {});
+        else if (!this.closed && this.ws === ws) this.onEvent("disconnected", {});
       });
     });
   }
@@ -171,7 +183,10 @@ class OpenAIRealtimeClient {
       if (t === "session.updated" || (t === "session.created" && !this.ready)) {
         // session.updated 确认工具与模式已生效；部分兼容网关只回 session.created，短暂兜底就绪
         if (t === "session.updated") this._readyResolve?.();
-        else setTimeout(() => { if (!this.ready && !this.closed) this._readyResolve?.(); }, 120).unref?.();
+        else {
+          const resolve = this._readyResolve;
+          setTimeout(() => { if (!this.ready && !this.closed) resolve?.(); }, 120).unref?.();
+        }
       }
       return;
     }
@@ -184,11 +199,8 @@ class OpenAIRealtimeClient {
     if (t === "response.audio.delta" || t === "response.output_audio.delta") {
       const rid = String(ev.response_id || this._activeRespId || "");
       if (!this.voiceOut || (rid && this._suppressedRespIds.has(rid))) return;
-      const b64 = String(ev.delta || "");
-      if (!b64) return;
-      const byteLen = Buffer.byteLength(b64, "base64");
-      const durationSec = byteLen / (24000 * 2);
-      this.onEvent("audio", { audio: b64, durationSec, unitIndex: ++this._chunkSeq });
+      const frame = playbackFrame(ev.delta);
+      if (frame) this.onEvent("audio", { ...frame, unitIndex: ++this._chunkSeq });
       return;
     }
 
@@ -203,6 +215,8 @@ class OpenAIRealtimeClient {
     if (t === "response.function_call_arguments.done") {
       const name = String(ev.name || "");
       const callId = String(ev.call_id || "");
+      if (!callId || this._calls.has(callId) || this.closed || !this.ready) return;
+      this._calls.add(callId);
       if (!FRONT_TOOL_NAMES.has(name)) {
         this.onEvent("session_error", { message: `已拦截未授权实时语音工具：${name}` });
         if (callId) {
@@ -248,7 +262,9 @@ class OpenAIRealtimeClient {
 
   pushPcm16(buf) {
     if (!this.ready || this.closed || !buf || !buf.length) return;
-    this._sendJson({ type: "input_audio_buffer.append", audio: buf.toString("base64") });
+    if (buf.length % 2) return;
+    const pcm = this._inputRateState ? resample(buf, this._inputRateState) : buf;
+    this._sendJson({ type: "input_audio_buffer.append", audio: pcm.toString("base64") });
   }
 
   interruptPlayback(reason = "barge_in", droppedSec = 0) {

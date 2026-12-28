@@ -103,9 +103,9 @@ AirPilot 将动作按副作用分成四级，再叠加敏感标签判断。敏�
 | 协议 `protocol` | 请求与解析方式 | 典型模型与注意点 |
 |---|---|---|
 | `assist` | 提供单个 `assist` 工具，严格要求恰好 1 次工具调用且未截断（`finish_reason != length`），参数为 `steps`（声明上限 `steps.maxItems` 取 `maxBatchActions`，默认 1；引擎再按短批白名单与剩余预算规划实际执行前缀）；不走文本兜底 | Kimi `kimi-k3.2-flash`、本地 Qwen3-VL-2B；`action` 枚举为 `scroll, write, click, right_click, double_click, move, move_rel, drag, press, draw, draw_batch, clear_draw, done`，参数支持 `action, x, y, x2, y2, dx, dy, text, direction, amount, path, key, shape, size, color, petals, items`（`dx`、`dy` 为 `move_rel` 专用的水平与垂直相对位移像素，范围 -2000 至 2000 且不能同时为 0，`path` 为 2 至 16 个 `[x, y]` 千分坐标点，`key` 枚举与 25 个白名单按键一致，`draw.shape` 为 `flower/circle/box/arrow/line/heart`，`size` 为 40 至 500 的千分尺寸，`petals` 为 4 至 12；`draw_batch.items` 为 1 至 240 个基础积木对象，单项支持 `shape(circle/ellipse/line/polyline/pen/polygon/rect), x, y, x2, y2, r, rx, ry, w, h, rotation, points, color, fill, width, opacity, fillOpacity, close, smooth`，颜色对 `draw` 支持预设色名、中文色名或 `#RRGGBB`，对 `draw_batch` 额外支持常见英文 CSS 色名与 `#RGB` 短十六进制） |
-| `auto` | 依次尝试 OpenAI `tool_calls`（单个或多个）、`<tool_call>` 文本块、JSON 片段、GELab 文本格式 | 不确定服务返回格式时的兼容档；请求阶段仍带 `assist` 工具定义；严格评测建议指定具体协议 |
+| `auto` | 依次尝试 OpenAI `tool_calls`（单个或多个）、`<tool_call>` 文本块、完整 JSON、GELab 文本格式 | 不确定服务返回格式时的兼容档；请求阶段仍带 `assist` 工具定义；严格评测建议指定具体协议 |
 | `computer_use` | 请求提供 `computer_use` 工具（`left_click, click, right_click, double_click, move, move_rel, drag, type, write, scroll, key, press, draw, draw_batch, clear_draw, done`），支持 `coordinate`、`path`、`dx`、`dy`、`direction`、`amount`（1 至 5）、`text`、`key`、`button`（`left` 或 `right`，默认 `left`）、`items` 参数；解析时兼容单次/多次工具调用、`<tool_call>` 与 JSON 文本 | 习惯 computer use 工具定义的模型；动作名同样映射回受控白名单 |
-| `json` | 不带 `tools`，系统提示要求只输出 JSON 动作；解析器依次尝试 `<tool_call>`、JSON 片段（剔除思考段）、纯 `(x,y)` 坐标三种文本兜底 | GUI-Owl 1.5 4B 等 GUI 模型或蒸馏后学生模型；基座 GUI 模型在多步历史里偶发格式不合规，会触发格式重试（默认最多 1 次） |
+| `json` | 不带 `tools`，系统提示要求只输出 JSON 动作；解析器接受完整 JSON、Markdown 代码块或 `<tool_call>` 包装。单独的坐标不触发点击 | GUI-Owl 1.5 4B 等 GUI 模型或蒸馏后学生模型；基座 GUI 模型在多步历史里偶发格式不合规，会触发格式重试（默认最多 1 次） |
 | `gelab` | 解析 `action: CLICK point: (x,y)`、`action: TYPE content: ...`、`action: SLIDE direction: ...`、`action: KEY key: ...`、`action: FINISH` 文本格式 | GELab 风格文本输出模型；坐标按所选坐标空间换算 |
 
 | 坐标空间 `coordinateSpace` | 模型输出约定 | AirPilot 内部换算 |

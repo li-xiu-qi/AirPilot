@@ -115,10 +115,12 @@ function updateRtFields(resetPreset = false) {
   $("liveHint").hidden = !isRt || prov !== "gpt_live";
   $("rtHint").hidden = !isRt;
   if (resetPreset && $("rtUrlInput") && $("rtModelInput")) {
+    $("rtKeyInput").value = "";
     $("rtUrlInput").value = preset.url;
     $("rtModelInput").value = preset.model;
   }
-  $("rtKeyInput").placeholder = current.cfg?.profileHasKey?.["realtime-o5"]
+  const saved = current.cfg?.profiles?.["realtime-o5"];
+  $("rtKeyInput").placeholder = saved?.provider === prov && saved.url === $("rtUrlInput").value.trim() && current.cfg?.profileHasKey?.["realtime-o5"]
     ? "已保存，留空保持不变"
     : preset.keyHint;
 }
@@ -217,8 +219,15 @@ function shortProfileLabel(p) {
   return label.slice(0, 14);
 }
 
+function hasSavedKey(id, cfg = current.cfg) {
+  const before = cfg?.profiles?.[id];
+  const after = draftProfiles[id];
+  return !!(cfg?.profileHasKey?.[id] && before && after && before.url === after.url &&
+    before.provider === after.provider && before.kind === after.kind);
+}
+
 function updateKeyWarnings() {
-  const hasKey = (id) => !!(current.cfg?.profileHasKey?.[id] || draftKeys[id]);
+  const hasKey = (id) => !!(hasSavedKey(id) || draftKeys[id]);
   const needKey = (id) => {
     const p = draftProfiles[id];
     return !!p && (p.provider === "kimi" || !!p.apiKeyEnv) && !hasKey(id);
@@ -359,7 +368,7 @@ function loadProfileForm(id, cfg) {
   $("p_timeoutMs").value = p.timeoutMs || 30000;
   $("p_maxTokens").value = p.maxTokens || (p.provider === "kimi" ? 4096 : 512);
   $("p_key").value = draftKeys[id] || "";
-  $("p_key").placeholder = cfg.profileHasKey?.[id] ? "已保存" : "可留空";
+  $("p_key").placeholder = hasSavedKey(id, cfg) ? "已保存" : "可留空";
   $("checkResults").replaceChildren();
   switchVisionFields();
 }
@@ -494,6 +503,10 @@ for (const btn of document.querySelectorAll(".manageBtn")) {
 
 $("mode").onchange = renderRoleMatrix;
 $("voiceFront").onchange = () => updateRtFields(false);
+$("rtUrlInput").addEventListener("input", () => {
+  $("rtKeyInput").value = "";
+  updateRtFields(false);
+});
 if ($("rtProvider")) $("rtProvider").onchange = () => updateRtFields(true);
 $("provider").onchange = switchVisionFields;
 $("p_kind").onchange = () => {
@@ -505,9 +518,16 @@ $("profileList").onchange = () => {
 };
 for (const id of ["p_label", "p_url", "p_model", "p_protocol", "p_coordinateSpace", "p_timeoutMs", "p_maxTokens", "provider", "p_kind"])
   $(id).addEventListener("change", () => {
-    const kindBefore = currentProfileId ? draftProfiles[currentProfileId]?.kind : null;
+    const before = draftProfiles[currentProfileId];
+    const kindBefore = before?.kind;
     saveProfileFormToDraft();
     if (currentProfileId && draftProfiles[currentProfileId]) {
+      const after = draftProfiles[currentProfileId];
+      if (before && (before.url !== after.url || before.provider !== after.provider || before.kind !== after.kind)) {
+        delete draftKeys[currentProfileId];
+        $("p_key").value = "";
+        $("p_key").placeholder = "服务已切换，请按需重新填写";
+      }
       const opt = [...$("profileList").options].find((o) => o.value === currentProfileId);
       if (opt) opt.textContent = draftProfiles[currentProfileId].label + " · " + draftProfiles[currentProfileId].model;
       if (kindBefore !== draftProfiles[currentProfileId].kind) {
@@ -534,6 +554,7 @@ $("newProfile").onclick = () => {
     id,
     label: "自定义模型 " + n,
   };
+  delete draftProfiles[id].apiKeyEnv;
   $("profileList").add(new Option(draftProfiles[id].label, id));
   loadProfileForm(id, current.cfg || {});
 };
@@ -635,12 +656,18 @@ function syncGo() {
 function submitInput() {
   const v = $("text").value.trim();
   if (!v) return;
+  if (v.length > 400) {
+    $("text").setCustomValidity("任务超过 400 字，请缩短后再提交。");
+    $("text").reportValidity();
+    return;
+  }
   $("text").value = "";
   syncGo();
   send("command", v);
 }
 $("go").onclick = submitInput;
 $("text").addEventListener("input", () => {
+  $("text").setCustomValidity("");
   syncGo();
   if (current.notice) send("noticeSeen");
 });
