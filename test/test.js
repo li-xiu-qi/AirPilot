@@ -5685,7 +5685,7 @@ test("GPT-Live 客户端委派：仅消费匹配的用户原话，改口沿用�
   say(2000, "不对，我是说打开浏览器");
   delegate(2600);
   await flush();
-  assert.deepEqual(tasks[1], { task: "不对，我是说打开浏览器", opts: { mergeContext: true } });
+  assert.deepEqual(tasks[1], { task: "不对，我是说打开浏览器", opts: { liveDelegation: true } });
   say(4000, "等一下");
   await flush();
   manager.onVadSpeechStart();
@@ -5700,12 +5700,26 @@ test("GPT-Live 客户端委派：仅消费匹配的用户原话，改口沿用�
   assert.equal(controls.at(-1), "voice_stop");
   delegate(8600);
   await flush();
-  for (const [i, phrase] of ["今天天气怎么样", "允许", "怎么打开微信", "打开", "不要点击确认", "打开它", "打开微信吗？"].entries()) {
-    const start = 10000 + i * 2000;
+  say(10000, "今天天气怎么样");
+  await flush();
+  assert.equal(tasks.length, 2);
+  const requests = ["我想看看昨天那份报表", "帮我把这个弄得好看一点", "能不能把它挪到右边？", "不要发送，只帮我检查草稿"];
+  for (const [i, phrase] of requests.entries()) {
+    const start = 12000 + i * 2000;
     say(start, phrase);
     delegate(start + 600);
     await flush();
   }
+  assert.deepEqual(tasks.slice(2).map((entry) => entry.task), requests);
+  manager.deps.hasPendingConfirm = () => true;
+  say(20000, "允许");
+  delegate(20600);
+  await flush();
+  assert.equal(client.taskId, "18600");
+  manager.deps.hasPendingConfirm = () => false;
+  say(22000, "打开" + "字".repeat(300) + "，不要提交");
+  delegate(22600);
+  await flush();
   say(25000, "打开记事本");
   delegate(30000);
   await flush();
@@ -5714,6 +5728,30 @@ test("GPT-Live 客户端委派：仅消费匹配的用户原话，改口沿用�
   say(32500, "停停停");
   await flush();
   assert.equal(controls.filter((x) => x === "voice_stop").length, 2);
-  assert.equal(tasks.length, 2);
+  assert.equal(tasks.length, 2 + requests.length);
   assert(replies.every((r) => r.type === "session.thinking.append"));
+});
+
+test("GPT-Live 委派由已选视觉策略判断，澄清不执行动作或触发应用直启", async (t) => {
+  const io = makeFakeIO({ version: 1, focused: true, buttonLabel: "" });
+  let launches = 0, actions = 0, requests = 0;
+  io.handleLaunch = async () => { launches++; return { handled: true }; };
+  io.executeAction = async () => { actions++; };
+  const engine = makeEngineWithCfg(t, {
+    io,
+    responder: (body) => {
+      requests++;
+      assert.equal(body.model, "m");
+      assert.match(JSON.stringify(body.messages), /待澄清：/);
+      return { action: "done", text: "待澄清：你想看哪份报表？" };
+    },
+  });
+  const target = { h: 1, label: "MockWin" };
+  const result = await engine.runTask({ instruction: "我想看看昨天那份报表", target, context: { liveDelegation: true } });
+  assert.equal(result.clarification, true, result.reason);
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, "你想看哪份报表？");
+  assert.deepEqual([requests, launches, actions], [1, 0, 0]);
+  await engine.runTask({ instruction: "打开微信", target });
+  assert.deepEqual([requests, launches, actions], [1, 1, 0]);
 });

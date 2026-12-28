@@ -427,6 +427,9 @@ class RealtimeVoiceManager {
   async _handleToolCall(name, args) {
     this.metrics.toolCalls.push(name);
     if (name === "dispatch_task") {
+      if (this.isLive && this.deps.hasPendingConfirm?.()) {
+        return { status: "ignored", message: "请先在电脑上处理当前确认提示，语音不能代为批准。" };
+      }
       const task = String(args.task || "").trim().slice(0, 300);
       if (!task) return { status: "ignored", message: "没有明确的任务目标，本次未派活。" };
       this.voicePaused = false;
@@ -438,7 +441,7 @@ class RealtimeVoiceManager {
       this.deps.resumeActions?.("dispatch_new_task");
       this.deps.setStatus("已派活，执行中", task.slice(0, 30));
       this.deps.displayHeard?.(task, "user");
-      const rec = this.isLive ? this.deps.launchTask(task, { mergeContext: true }) : this.deps.launchTask(task);
+      const rec = this.isLive ? this.deps.launchTask(task, { liveDelegation: true }) : this.deps.launchTask(task);
       this._activeDispatch = { instruction: task, token: rec?.token || null, stopped: false };
       this.deps.onChange?.();
       return {
@@ -545,6 +548,10 @@ class RealtimeVoiceManager {
       return;
     }
 
+    if (result.clarification) {
+      if (this.voiceOut) this._sendStandalone(result.reason, "clarification");
+      return;
+    }
     if (result.ok) {
       this._reportSuccessResult(instruction, target, result).catch(() => {});
     } else {

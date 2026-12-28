@@ -581,9 +581,12 @@ function createEngine({ io, hooks = {}, getConfig }) {
       const taskSummary = prep.taskSummary;
       const isJson = ep.protocol === "json";
       const batchForPrompt = schemaOpts.singleOnly ? 1 : maxBatchActions;
-      const system = isJson
+      const baseSystem = isJson
         ? (jsonSysOverride || (jsonSystemPrompt() + "\n" + jsonPrimitivesPrompt(maxBatchActions)))
         : (sysOverride || assistSystemPrompt({ ...schemaOpts, maxBatchActions: batchForPrompt, overlayInCapture: cfg.overlayCaptureProtection === false }));
+      const system = params.context?.liveDelegation
+        ? baseSystem + "\n这是语音转录原话。结合画面和已有上下文判断真实意图，不要把闲聊、否定、引用、询问操作方法或口头同意当作执行授权。若无需操作或意图不清，禁止操作，返回 done，在 text 字段以「待澄清：」开头写出简短说明或追问。"
+        : baseSystem;
       const userText =
         (userOverride ||
           (isJson
@@ -694,6 +697,11 @@ function createEngine({ io, hooks = {}, getConfig }) {
           stats.modelDone = true;
           stats.finishReason = "model_done";
           const message = typeof parsed.message === "string" ? parsed.message.trim().slice(0, 1200) : "";
+          if (params.context?.liveDelegation && message.startsWith("待澄清：")) {
+            stats.modelDone = false;
+            stats.finishReason = "clarification";
+            return { ok: false, clarification: true, shortReason: "请补充说明", reason: message.slice(4).trim() || "请说明具体目标", history: hist, stats };
+          }
           if (message) {
             stats.doneMessage = message;
             emit({ type: "task_summary", text: message });
@@ -836,7 +844,7 @@ function createEngine({ io, hooks = {}, getConfig }) {
       }
 
       // 启动类本地脚本路径（微信/文件传输助手、开始菜单与内置别名由 IO 决定）
-      if (io.handleLaunch) {
+      if (io.handleLaunch && !params.context?.liveDelegation) {
         const handled = await io.handleLaunch(instruction, p, performAction, checkLive);
         if (handled?.handled) {
           stats.finishReason = "local_launch";

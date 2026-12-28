@@ -391,7 +391,7 @@ class DuplexSession {
   }
 
   // 启动新任务（取消旧任务但保留持续开麦）
-  launchTask(instruction, target, { interruptedContext = null } = {}) {
+  launchTask(instruction, target, { interruptedContext = null, liveDelegation = false } = {}) {
     this.cancelTask("superseded");
     if (!this.mic) this.interruptedContext = null;
     else this.interruptedContext = interruptedContext;
@@ -411,7 +411,7 @@ class DuplexSession {
         target,
         gateToken: token,
         pauseGate: this.pauseGate,
-        context: interruptedContext ? { interruptedContext } : null,
+        context: liveDelegation ? { liveDelegation, interruptedContext } : interruptedContext ? { interruptedContext } : null,
         saveStepImages: this.deps.getConfig().recordTrajectories === true,
         onEvent: (ev) => {
           if (this.active?.token !== token) return;

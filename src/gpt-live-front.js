@@ -25,19 +25,9 @@ function resample(pcm, state) {
 
 const LIVE_INSTRUCTIONS = [
   "你是 AirPilot 的语音前台，用简短中文对话。只有明确的电脑操作、看屏、改口和任务控制请求才委派给客户端。",
-  "闲聊、问题解释、操作示例和含糊指代不派发。缺少目标时询问用户。用户打断时立即停嘴。",
+  "根据语义理解请求，愿望、问句和指代也可表达操作意图。需要看屏才能判断时委派；闲聊、纯解释或引用的操作示例不派发。用户打断时立即停嘴。",
   "可简短承接，但收到后台核验结果之前不能声称完成。需要确认时只提醒用户在电脑上亲自处理，不能代为批准。",
 ].join("\n");
-
-// 委派也可能来自普通问答。只把有明确操作和目标的用户原话送给执行器。
-function isDesktopRequest(text) {
-  if (!text || text.length > 300 || /[?？]|(?:吗|什么|如何|怎么|为什么|举例|假如|如果|不要|别再|不用|无需|别点|先别|取消|算了|暂停|等一下)/.test(text)) return false;
-  const task = text.replace(/^(?:不对|改成|我是说|请你|请|麻烦你|帮我|给我|现在|再|[，,\s])+/u, "");
-  if (/^(?:打开|点击|删除|发送|关闭)(?:这个|它|那个|一下|一下这个)[。！!]*$/.test(task)) return false;
-  return /^(?:打开|启动|运行|关闭|切换到?|查找|查一下|搜索|输入|填写|点击|点开|选择|选中|复制|粘贴|移动|拖动|保存|新建|创建|删除|发送|整理|修改|更改|调整|设置|查看|看看|看一下|读出|总结|截取|访问|下载|播放|进入|返回|滚动|翻到|定位|安装|卸载|导出|导入|找到|写入|重命名|双击|右击|按下|扫描|检查|识别|分析|对比|提取|浏览|切到|关掉|关上|点一下|在.{1,25}(?:中|上|里)|(?:把|将).{1,30}(?:改为|改成|移到|复制到|保存到|发给))[^\s，。！？,.!]+/.test(task)
-    || /^(?:看屏|截屏|截图|刷新页面|向[上下]滚动|返回桌面|显示桌面)[。！!]*$/.test(task)
-    || /^(?:(?:please|can you) )?(?:open|close|click|type|search|launch|switch to|scroll|show me)\s+\S/i.test(task);
-}
 
 class GPTLiveClient {
   constructor(opts = {}) {
@@ -149,8 +139,6 @@ class GPTLiveClient {
     if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end < start ||
         typeof delta !== "string" || !delta || start < this.consumed || end <= this.consumed) return;
     if (this.turn && start - this.turn.end > 850) this.turn = null;
-    // 同一短停顿内的改口或急停优先于先前尚未派出的目标。
-    if (this.turn && /^(?:不对[，,]|我是说|停停|别点了|急停)/.test(delta.trim())) this.turn = null;
     const turn = this.turn ??= { start, end, text: "" };
     if (start < turn.start || end < turn.end) return;
     turn.end = end;
@@ -192,10 +180,15 @@ class GPTLiveClient {
     } else if (intent === "pause" || (matched && intent === "resume")) {
       this.onEvent("voice_control", { intent });
       if (id) this.report(id, "已将控制请求交给客户端。", true);
-    } else if (matched && isDesktopRequest(text)) {
+    } else if (matched && !intent && text && turn.text.length <= 300) {
+      // 不截断超长转录，避免丢失尾部约束。
+      const previous = this.taskId;
       this.taskId = id;
       const result = await this.onToolCall({ name: "dispatch_task", arguments: { task: text } });
-      if (this.taskId === id) this.report(id, result?.message || "未确认受理状态。", result?.status === "accepted");
+      if (this.taskId !== id) return;
+      const accepted = result?.status === "accepted";
+      if (!accepted) this.taskId = previous;
+      this.report(id, result?.message || "未确认受理状态。", accepted);
     } else if (pending) {
       this.report(pending.id, "没有执行操作。如用户需要操作电脑，请让用户说完整的操作与目标。");
     }
