@@ -75,7 +75,7 @@ class RealtimeVoiceManager {
     const apiKey = cfg.profileKeys?.[REALTIME_PROFILE_ID] || envKey;
     const rtUrl = rtProfile.url || DEFAULT_REALTIME_URL;
     const rtProtocol = rtProfile.protocol || "fc_v5";
-    const allowNoKey = rtProtocol === "openai_realtime" && isLocalWsUrl(rtUrl);
+    const allowNoKey = (rtProtocol === "openai_realtime" || rtProtocol === "gpt_live") && isLocalWsUrl(rtUrl);
     if (!apiKey && !allowNoKey) {
       this.deps.startFallbackAsr?.();
       this.deps.setStatus("请填实时语音密钥", "已先切回普通语音识别，也可打字输入");

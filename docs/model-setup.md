@@ -132,26 +132,27 @@ DashScope 提供 OpenAI 兼容接口，适合不方便在本地跑大参数模�
 
 使用 Kimi 时，视觉请求会将当前目标窗口截图和指令文本发送到 `https://api.moonshot.cn/v1`。截图在显示点击确认之前发送。请根据自己的账号核对使用额度和计费方式。
 
-## 搭配实时语音前台：面壁 o5 / 阿里云 Qwen-Omni / OpenAI Realtime（可选）
+## 搭配实时语音前台：面壁 o5 / Qwen-Omni / StepAudio / OpenAI Realtime / GPT-Live（可选）
 
 ![实时语音配置演示](../assets/demos/quickstart-realtime-voice.gif)
 
-如果你想让语音交互多一层自然的口头承接和结果播报，可以在视觉模型（自定义、DeepSeek 或本地 Qwen4）的基础上开启 **实时语音前台**。AirPilot 同时支持两类实时语音协议：
+如果你想让语音交互多一层自然的口头承接和结果播报，可以在视觉模型（自定义、DeepSeek 或本地 Qwen4）的基础上开启 **实时语音前台**。AirPilot 支持以下实时语音服务：
 
 - **面壁 MiniCPM-o 5.5**（`modelbest`）：默认端点 `wss://api.modelbest.cn/v1/realtime`，模型 `minicpm-o5-realtime`。
 - **阿里云 Qwen-Omni Realtime**（`qwen_realtime`，走 OpenAI Realtime 兼容协议）：端点 `wss://dashscope.aliyuncs.com/api-ws/v1/realtime`（或控制台分配的区域地址），模型 `qwen3.8-omni-flash-realtime`，填写百炼 DashScope API Key。
 - **阶跃 StepAudio 2.5 Realtime**（`stepfun_realtime`，走 OpenAI Realtime 兼容协议）：端点 `wss://api.stepfun.com/v1/realtime`（Step Plan 套餐走 `wss://api.stepfun.com/step_plan/v1/realtime`），模型 `stepaudio-2.5-realtime`，填写阶跃星辰 API Key。
+- **OpenAI GPT-Live-1.2**（`gpt_live`）：使用 [Live WebSocket](https://developers.openai.com/api/docs/guides/voice-websockets) 地址 `wss://api.openai.com/v1/live/sessions`，模型 `gpt-live-1.2`。请填写 OpenAI API Key，并确认账号可用 [Responses 委派](https://developers.openai.com/api/docs/guides/live-delegation) 模型 `gpt-6-luna`。语音及任务上下文会发送至 OpenAI，委派可能另计费。看屏和执行仍由已选视觉模型负责，Live 不接收桌面视频。
 - **自定义 OpenAI Realtime**（`openai_realtime`）：支持 OpenAI 官方 `wss://api.openai.com/v1/realtime`（如 `gpt-4o-realtime-preview`）以及任意兼容 OpenAI Realtime 事件协议的第三方或本机 `ws://127.0.0.1` 网关（本机回环地址密钥可留空）。
 
 后台看屏干活的模型不用换，仍是「视觉模型」里当前绑定的档案。
 
-1. 确认你选用的实时语音平台账号已开通对应实时模型权限（面壁 `minicpm-o5-realtime`、阿里云百炼 `qwen3.8-omni-flash-realtime`、阶跃星辰 `stepaudio-2.5-realtime` 或 OpenAI Realtime），并在控制台创建 API 密钥（本机回环 `ws://127.0.0.1` 网关可不填密钥）。
+1. 确认你选用的实时语音平台账号已开通对应实时模型权限（面壁 `minicpm-o5-realtime`、阿里云百炼 `qwen3.8-omni-flash-realtime`、阶跃星辰 `stepaudio-2.5-realtime` 或 OpenAI Realtime / GPT-Live），并在控制台创建 API 密钥（本机回环 `ws://127.0.0.1` 网关可不填密钥）。
 2. 先按前文配好「视觉模型」的密钥与连通性，否则前台把活派下去后后台没有可用的看屏模型。
 3. 打开「设置 → 模型 → 语音方式」，把下拉从「语音识别」改为「实时语音对话」，在下方「实时服务」选择目标厂商（非面壁服务可编辑「实时地址」与「实时模型」），填入「实时语音密钥」（或通过 `apiKeyEnv` 如 `AIRPILOT_REALTIME_API_KEY` 注入环境变量）后点「保存」。密钥留空保存会沿用已保存的密钥；界面保存的密钥由 Windows 系统安全存储加密写入本机配置，不会明文落盘。
 4. 「语音回复与播报」默认勾选。不想让它出声时取消勾选并保存即可进入静音纯控制模式，不需要换密钥或换模型。
 5. 回到主条点一下麦克风（按钮变成蓝色停止态）即开始实时对话；再点一下、按 Esc 或在设置里切回「语音识别」都会断开实时连接并释放名额。
 
-实时语音连接仅允许加密 `wss://` 或本机回环 `ws://127.0.0.1` / `localhost` / `[::1]`，拒绝远端明文 `ws://`。保存设置或点「测试连接」不会自动替你开通平台权限；若遇到 HTTP 401/403，先检查密钥与所选服务地址是否匹配以及账号是否已开通对应模型。遇到 HTTP 429 说明并发名额正忙，应用会自动退避重试并在最终失败时回落普通语音识别。
+实时语音连接仅允许加密 `wss://` 或本机回环 `ws://127.0.0.1` / `localhost` / `[::1]`，拒绝远端明文 `ws://`。保存设置或点「测试连接」不会自动替你开通平台权限；若遇到 HTTP 401/403，先检查密钥与所选服务地址是否匹配以及账号是否已开通对应模型。遇到 HTTP 429 说明并发名额正忙，GPT-Live 连接失败时直接回落普通语音识别，其他服务退避重试后仍失败时回落普通语音识别。
 
 ## 一、准备本地服务
 

@@ -2,6 +2,7 @@
 // 通过 Node IPC（serialization: "advanced"）与 Electron 主进程交换控制帧、工具结果与 PCM 音频。
 // 密钥只经 IPC 消息进入内存，不写入 argv、不打印、不落盘；父进程断开时立即关闭连接并退出。
 const { O5FrontClient } = require("./o5-front");
+const { GPTLiveClient } = require("./gpt-live-front");
 const { OpenAIRealtimeClient } = require("./openai-rt-front");
 
 let client = null;
@@ -44,7 +45,7 @@ async function handleMessage(msg) {
   }
   if (msg.cmd === "start") {
     if (client) return;
-    const ClientCtor = msg.protocol === "openai_realtime" ? OpenAIRealtimeClient : O5FrontClient;
+    const ClientCtor = msg.protocol === "gpt_live" ? GPTLiveClient : msg.protocol === "openai_realtime" ? OpenAIRealtimeClient : O5FrontClient;
     client = new ClientCtor({
       apiKey: msg.apiKey,
       model: msg.model,

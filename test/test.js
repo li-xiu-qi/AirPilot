@@ -5459,9 +5459,59 @@ s.listen(${port}, "127.0.0.1");
 });
 
 
-test("OpenAI Realtime 兼容客户端（OpenAI / Qwen-Omni）：握手、2 工具边界、流式音频、打断与配置归一化", async (t) => {
+async function mockVoiceServer(t, onMessage) {
   const http = require("node:http");
   const crypto = require("node:crypto");
+  const received = [];
+  let reqUrl = "";
+  let reqAuth = "";
+  const sendFrame = (sock, str) => {
+    const payload = Buffer.from(str, "utf8");
+    const hdr = payload.length < 126
+      ? Buffer.from([0x81, payload.length])
+      : Buffer.from([0x81, 126, (payload.length >> 8) & 0xff, payload.length & 0xff]);
+    sock.write(Buffer.concat([hdr, payload]));
+  };
+  const srv = http.createServer();
+  srv.on("upgrade", (req, sock) => {
+    t.after(() => sock.destroy());
+    reqUrl = req.url;
+    reqAuth = req.headers.authorization || "";
+    const key = req.headers["sec-websocket-key"];
+    const accept = crypto.createHash("sha1").update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
+    sock.write(["HTTP/1.1 101 Switching Protocols", "Upgrade: websocket", "Connection: Upgrade", `Sec-WebSocket-Accept: ${accept}`, "", ""].join("\r\n"));
+    let buf = Buffer.alloc(0);
+    sock.on("data", (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      while (buf.length >= 2) {
+        const masked = (buf[1] & 0x80) !== 0;
+        let len = buf[1] & 0x7f;
+        let off = 2;
+        if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); off = 4; }
+        const need = off + (masked ? 4 : 0) + len;
+        if (buf.length < need) return;
+        const mask = masked ? buf.subarray(off, off + 4) : null;
+        const data = Buffer.from(buf.subarray(off + (masked ? 4 : 0), need));
+        if (mask) for (let i = 0; i < data.length; i++) data[i] ^= mask[i & 3];
+        buf = buf.subarray(need);
+        if ((data.length > 0)) {
+          try {
+            const msg = JSON.parse(data.toString("utf8"));
+            received.push(msg);
+            onMessage(msg, (event) => sendFrame(sock, JSON.stringify(event)));
+          } catch {}
+        }
+      }
+    });
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  t.after(() => srv.close());
+  const port = srv.address().port;
+
+  return { received, port, request: () => ({ reqUrl, reqAuth }) };
+}
+
+test("OpenAI Realtime 兼容客户端（OpenAI / Qwen-Omni）：握手、2 工具边界、流式音频、打断与配置归一化", async (t) => {
   const { OpenAIRealtimeClient, buildRealtimeWsUrl } = require("../src/openai-rt-front");
   const { loadRecipes } = require("../scripts/local-models/manage");
 
@@ -5493,56 +5543,15 @@ test("OpenAI Realtime 兼容客户端（OpenAI / Qwen-Omni）：握手、2 工�
   assert(recipes["omni-qwen3"].model.includes("Qwen3-Omni-30B-A3B"));
 
   // 4. 真实本地 WebSocket 闭环：session.update 只声明 2 工具、拦截伪造工具、音频推送与打断
-  const received = [];
-  let reqUrl = "";
-  let reqAuth = "";
-  const sendFrame = (sock, str) => {
-    const payload = Buffer.from(str, "utf8");
-    const hdr = payload.length < 126
-      ? Buffer.from([0x81, payload.length])
-      : Buffer.from([0x81, 126, (payload.length >> 8) & 0xff, payload.length & 0xff]);
-    sock.write(Buffer.concat([hdr, payload]));
-  };
-  const srv = http.createServer();
-  srv.on("upgrade", (req, sock) => {
-    reqUrl = req.url;
-    reqAuth = req.headers.authorization || "";
-    const key = req.headers["sec-websocket-key"];
-    const accept = crypto.createHash("sha1").update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
-    sock.write(["HTTP/1.1 101 Switching Protocols", "Upgrade: websocket", "Connection: Upgrade", `Sec-WebSocket-Accept: ${accept}`, "", ""].join("\r\n"));
-    let buf = Buffer.alloc(0);
-    sock.on("data", (chunk) => {
-      buf = Buffer.concat([buf, chunk]);
-      while (buf.length >= 2) {
-        const masked = (buf[1] & 0x80) !== 0;
-        let len = buf[1] & 0x7f;
-        let off = 2;
-        if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); off = 4; }
-        const need = off + (masked ? 4 : 0) + len;
-        if (buf.length < need) return;
-        const mask = masked ? buf.subarray(off, off + 4) : null;
-        const data = Buffer.from(buf.subarray(off + (masked ? 4 : 0), need));
-        if (mask) for (let i = 0; i < data.length; i++) data[i] ^= mask[i & 3];
-        buf = buf.subarray(need);
-        if ((data.length > 0)) {
-          try {
-            const msg = JSON.parse(data.toString("utf8"));
-            received.push(msg);
-            if (msg.type === "session.update") {
-              sendFrame(sock, JSON.stringify({ type: "session.updated" }));
-              sendFrame(sock, JSON.stringify({ type: "response.created", response: { id: "r1" } }));
-              sendFrame(sock, JSON.stringify({ type: "response.audio.delta", response_id: "r1", delta: Buffer.alloc(960).toString("base64") }));
-              sendFrame(sock, JSON.stringify({ type: "response.function_call_arguments.done", name: "click_now", call_id: "c_bad", arguments: "{}" }));
-              sendFrame(sock, JSON.stringify({ type: "response.function_call_arguments.done", name: "dispatch_task", call_id: "c_ok", arguments: JSON.stringify({ task: "打开记事本" }) }));
-            }
-          } catch {}
-        }
-      }
-    });
+  const { received, port, request } = await mockVoiceServer(t, (msg, send) => {
+    if (msg.type === "session.update") {
+      send({ type: "session.updated" });
+      send({ type: "response.created", response: { id: "r1" } });
+      send({ type: "response.audio.delta", response_id: "r1", delta: Buffer.alloc(960).toString("base64") });
+      send({ type: "response.function_call_arguments.done", name: "click_now", call_id: "c_bad", arguments: "{}" });
+      send({ type: "response.function_call_arguments.done", name: "dispatch_task", call_id: "c_ok", arguments: JSON.stringify({ task: "打开记事本" }) });
+    }
   });
-  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
-  t.after(() => srv.close());
-  const port = srv.address().port;
 
   const events = [];
   const toolCalls = [];
@@ -5562,6 +5571,7 @@ test("OpenAI Realtime 兼容客户端（OpenAI / Qwen-Omni）：握手、2 工�
   await client.sendStandaloneEvent("任务已完成", "done");
   await new Promise((r) => setTimeout(r, 150));
 
+  const { reqUrl, reqAuth } = request();
   assert(reqUrl.includes("model=qwen3.8-omni-flash-realtime"));
   assert.equal(reqAuth, "Bearer test-key");
   const su = received.find((m) => m.type === "session.update");
@@ -5573,4 +5583,67 @@ test("OpenAI Realtime 兼容客户端（OpenAI / Qwen-Omni）：握手、2 工�
   assert.equal(toolCalls[0].name, "dispatch_task");
   assert(events.some((e) => e.type === "audio"));
   assert(events.some((e) => e.type === "session_error" && e.fields.message.includes("click_now")));
+});
+
+test("GPT-Live 语音子进程：握手、PCM 转换、委派、回灌与关闭", async (t) => {
+  const profile = models.normalizeSettings({
+    profiles: { "realtime-o5": { kind: "realtime", provider: "gpt_live" } },
+  }).profiles["realtime-o5"];
+  assert.equal(profile.protocol, "gpt_live");
+  assert.equal(profile.url, "wss://api.openai.com/v1/live/sessions");
+  const { received, port, request } = await mockVoiceServer(t, (msg, send) => {
+    if (msg.type !== "session.start") return;
+    send({ type: "session.started" });
+    send({ type: "session.output_audio.delta", delta: Buffer.from([0, 64, 0, 128]).toString("base64") });
+    const emit = (event) => send({ type: "response.event", delegation_id: "d1", event });
+    emit({ type: "response.created", response: { id: "r1" } });
+    for (const name of ["dispatch_task", "dispatch_task", "click_now", "stop_task"]) {
+      const args = name === "dispatch_task" ? { task: "看屏" } : {};
+      emit({ type: "response.output_item.done", item: {
+        type: "function_call", name, call_id: name, arguments: JSON.stringify(args),
+      } });
+    }
+    emit({ type: "response.completed", response: { id: "r1", output: [] } });
+  });
+  const child = require("node:child_process").fork(require.resolve("../src/rt-child"), [], { serialization: "advanced" });
+  t.after(() => child.kill());
+  const events = [];
+  child.on("message", (msg) => {
+    events.push(msg);
+    if (msg.type === "tool_call") child.send({ type: "tool_result", callId: msg.callId, result: { status: "accepted" } });
+  });
+  child.send({ cmd: "start", protocol: profile.protocol, model: profile.model,
+    realtimeUrl: "ws://127.0.0.1:" + port + "/v1/live/sessions", apiKey: "test-key" });
+  await waitFor(() => events.some((m) => m.type === "connected"));
+  child.send({ cmd: "audio", buf: Buffer.alloc(3200) });
+  child.send({ cmd: "interrupt", droppedSec: 0.3 });
+  child.send({ cmd: "standalone", content: "已完成" });
+  await waitFor(() => received.some((m) => m.type === "response.create")
+    && received.some((m) => m.type === "session.commentary.append"));
+  assert.deepEqual(request(), { reqUrl: "/v1/live/sessions", reqAuth: "Bearer test-key" });
+  assert.equal(received[0].type, "session.start");
+  const { session } = received[0];
+  assert.equal(session.model, "gpt-live-1.2");
+  assert.equal(session.audio.format.rate, 24000);
+  assert.deepEqual(session.delegation.responses.tools.map((x) => x.name), ["dispatch_task", "stop_task"]);
+  assert.equal(Buffer.from(received.find((m) => m.type === "session.input_audio.append").audio, "base64").length, 4800);
+  assert.deepEqual([...decodeF32(events.find((e) => e.event === "audio").fields.audio)], [0.5, -1]);
+  assert.equal(events.find((e) => e.type === "interrupt_done").droppedSec, 0.3);
+  assert.deepEqual(events.filter((e) => e.type === "tool_call").map((e) => e.name), ["dispatch_task", "stop_task"]);
+  const results = received.filter((m) => m.type === "response.item.create");
+  assert.deepEqual(results.map((r) => JSON.parse(r.item.output).status), ["accepted", "rejected", "accepted"]);
+  assert.equal(received.filter((m) => m.type === "response.create").length, 1);
+  child.send({ cmd: "close" });
+  await waitFor(() => received.some((m) => m.type === "session.close"));
+});
+
+test("GPT-Live 拒绝不安全地址，启动失败时不推送音频", async (t) => {
+  const { GPTLiveClient } = require("../src/gpt-live-front");
+  await assert.rejects(new GPTLiveClient({ url: "ws://example.org" }).connect(), /安全/);
+  const { port, received } = await mockVoiceServer(t, (_, send) => send({ type: "session.error", error: { code: "invalid_model" } }));
+  const client = new GPTLiveClient({ url: "ws://127.0.0.1:" + port });
+  const ready = client.connect();
+  client.pushPcm16(Buffer.alloc(32));
+  await assert.rejects(ready, /invalid_model/);
+  assert.deepEqual(received.map((msg) => msg.type), ["session.start"]);
 });

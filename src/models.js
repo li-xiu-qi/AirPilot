@@ -19,6 +19,7 @@ const REALTIME_PRESETS = {
   modelbest: { label: "面壁实时语音", url: REALTIME_DEFAULT_URL, model: REALTIME_DEFAULT_MODEL, protocol: "fc_v5" },
   qwen_realtime: { label: "Qwen-Omni Realtime", url: "wss://dashscope.aliyuncs.com/api-ws/v1/realtime", model: "qwen3.8-omni-flash-realtime", protocol: "openai_realtime" },
   stepfun_realtime: { label: "阶跃 StepAudio 2.5 Realtime", url: "wss://api.stepfun.com/v1/realtime", model: "stepaudio-2.5-realtime", protocol: "openai_realtime" },
+  gpt_live: { label: "GPT-Live-1.2", url: "wss://api.openai.com/v1/live/sessions", model: "gpt-live-1.2", protocol: "gpt_live" },
   openai_realtime: { label: "OpenAI Realtime 兼容", url: "wss://api.openai.com/v1/realtime", model: "gpt-4o-realtime-preview", protocol: "openai_realtime" },
 };
 

@@ -97,6 +97,7 @@ const RT_UI_DEFAULTS = {
   modelbest: { url: "wss://api.modelbest.cn/v1/realtime", model: "minicpm-o5-realtime", keyHint: "面壁开放平台 API 密钥" },
   qwen_realtime: { url: "wss://dashscope.aliyuncs.com/api-ws/v1/realtime", model: "qwen3.8-omni-flash-realtime", keyHint: "阿里云百炼 DashScope API 密钥" },
   stepfun_realtime: { url: "wss://api.stepfun.com/v1/realtime", model: "stepaudio-2.5-realtime", keyHint: "阶跃星辰 StepFun API 密钥" },
+  gpt_live: { url: "wss://api.openai.com/v1/live/sessions", model: "gpt-live-1.2", keyHint: "OpenAI API Key" },
   openai_realtime: { url: "wss://api.openai.com/v1/realtime", model: "gpt-4o-realtime-preview", keyHint: "API 密钥（本机 ws:// 可留空）" },
 };
 
@@ -111,6 +112,7 @@ function updateRtFields(resetPreset = false) {
   if ($("rtModelRow")) $("rtModelRow").hidden = !showCustom;
   $("rtKeyRow").hidden = !isRt;
   $("rtVoiceOutRow").hidden = !isRt;
+  $("liveHint").hidden = !isRt || prov !== "gpt_live";
   $("rtHint").hidden = !isRt;
   if (resetPreset && $("rtUrlInput") && $("rtModelInput")) {
     $("rtUrlInput").value = preset.url;
@@ -427,7 +429,7 @@ function collectSavePayload() {
     id: "realtime-o5",
     kind: "realtime",
     provider: rtProv,
-    protocol: rtProv === "modelbest" ? "fc_v5" : "openai_realtime",
+    protocol: rtProv === "gpt_live" ? "gpt_live" : rtProv === "modelbest" ? "fc_v5" : "openai_realtime",
     url: rtProv === "modelbest" ? rtPreset.url : ($("rtUrlInput")?.value.trim() || rtPreset.url),
     model: rtProv === "modelbest" ? rtPreset.model : ($("rtModelInput")?.value.trim() || rtPreset.model),
   };

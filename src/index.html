@@ -86,6 +86,7 @@
                     <option value="modelbest">面壁 MiniCPM-o 5.5</option>
                     <option value="qwen_realtime">阿里云 Qwen-Omni Realtime</option>
                     <option value="stepfun_realtime">阶跃 StepAudio 2.5 Realtime</option>
+                    <option value="gpt_live">OpenAI GPT-Live-1.2</option>
                     <option value="openai_realtime">自定义 OpenAI Realtime</option>
                   </select>
                 </div>
@@ -113,6 +114,7 @@
                   <label for="rtVoiceOut">输出语音</label>
                   <label class="toggle" for="rtVoiceOut">语音回复与播报<input type="checkbox" id="rtVoiceOut" checked /></label>
                 </div>
+                <p id="liveHint" class="rtHint" hidden>语音发送至 OpenAI，任务委派使用 gpt-6-luna，可能另计费。切换服务时请重新填写对应密钥。</p>
                 <p id="rtHint" class="rtHint" hidden>点麦克风开始或结束通话，可随时插话或喊停；取消勾选即为静音纯控制模式。名额被占用时自动回落本地语音识别。</p>
               </div>
               <div class="bindItem">
