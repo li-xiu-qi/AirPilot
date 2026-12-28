@@ -75,6 +75,7 @@ class RealtimeVoiceManager {
     const apiKey = cfg.profileKeys?.[REALTIME_PROFILE_ID] || envKey;
     const rtUrl = rtProfile.url || DEFAULT_REALTIME_URL;
     const rtProtocol = rtProfile.protocol || "fc_v5";
+    this.isLive = rtProtocol === "gpt_live";
     const allowNoKey = (rtProtocol === "openai_realtime" || rtProtocol === "gpt_live") && isLocalWsUrl(rtUrl);
     if (!apiKey && !allowNoKey) {
       this.deps.startFallbackAsr?.();
@@ -148,6 +149,15 @@ class RealtimeVoiceManager {
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "event") {
       const f = msg.fields || {};
+      if (msg.event === "voice_control" && this.isLive && this.active && this.ready && !this.stopping) {
+        if (f.intent === "pause" || (f.intent === "resume" && this.voicePaused)) {
+          this._resetBargeState();
+          this.voicePaused = f.intent === "pause";
+          if (this.voicePaused) this.deps.pauseActions?.("voice_pause");
+          else this.deps.resumeActions?.("voice_resume");
+        }
+        return;
+      }
       if (msg.event === "status") {
         if (f.state === "ready" && this.active && !this.stopping) {
           this.ready = true;
@@ -315,6 +325,7 @@ class RealtimeVoiceManager {
   }
 
   _resetBargeState() {
+    this.voicePaused = false;
     clearTimeout(this._resumeTimer);
     clearTimeout(this._speechPauseTimer);
     this._resumeTimer = null;
@@ -348,6 +359,7 @@ class RealtimeVoiceManager {
     const now = performance.now();
     if (this.voiceOut && now < this._playbackEndAt + 200) this.interruptPlayback("vad_barge_in");
 
+    if (this.voicePaused) return true;
     if (this.deps.getActiveTask?.() || this.deps.hasPendingConfirm?.() || this.deps.pauseActions) {
       this._pauseForSpeech = true;
       this.deps.pauseActions?.("vad_barge_in");
@@ -417,6 +429,7 @@ class RealtimeVoiceManager {
     if (name === "dispatch_task") {
       const task = String(args.task || "").trim().slice(0, 300);
       if (!task) return { status: "ignored", message: "没有明确的任务目标，本次未派活。" };
+      this.voicePaused = false;
       this._speechToolSeen = true;
       this._pauseForSpeech = false;
       clearTimeout(this._resumeTimer);
@@ -425,7 +438,7 @@ class RealtimeVoiceManager {
       this.deps.resumeActions?.("dispatch_new_task");
       this.deps.setStatus("已派活，执行中", task.slice(0, 30));
       this.deps.displayHeard?.(task, "user");
-      const rec = this.deps.launchTask(task);
+      const rec = this.isLive ? this.deps.launchTask(task, { mergeContext: true }) : this.deps.launchTask(task);
       this._activeDispatch = { instruction: task, token: rec?.token || null, stopped: false };
       this.deps.onChange?.();
       return {
@@ -438,6 +451,7 @@ class RealtimeVoiceManager {
     if (name === "stop_task") {
       const hadActive = !!this.deps.getActiveTask?.() || !!this.deps.hasPendingConfirm?.();
       if (this._activeDispatch) this._activeDispatch.stopped = true;
+      this.voicePaused = false;
       this._speechToolSeen = true;
       this._pauseForSpeech = false;
       clearTimeout(this._resumeTimer);

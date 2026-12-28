@@ -586,9 +586,9 @@ realtimeManager = new RealtimeVoiceManager({
     if (session.panel === "settings") session.setPanel("");
     session.startMic({ hold: false });
   },
-  launchTask: (task) => {
+  launchTask: (task, { mergeContext = false } = {}) => {
     const target = test ? null : refocusLastTarget() || session.commandTarget || targetNow();
-    session.launchTask(task, target, {});
+    session.launchTask(task, target, mergeContext ? { interruptedContext: session.buildMergedContext(task) } : {});
     return { token: session.active?.token };
   },
   cancelTask: (reason) => session.cancelTask(reason),

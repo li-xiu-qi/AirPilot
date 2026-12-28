@@ -5595,15 +5595,13 @@ test("GPT-Live 语音子进程：握手、PCM 转换、委派、回灌与关闭"
     if (msg.type !== "session.start") return;
     send({ type: "session.started" });
     send({ type: "session.output_audio.delta", delta: Buffer.from([0, 64, 0, 128]).toString("base64") });
-    const emit = (event) => send({ type: "response.event", delegation_id: "d1", event });
-    emit({ type: "response.created", response: { id: "r1" } });
-    for (const name of ["dispatch_task", "dispatch_task", "click_now", "stop_task"]) {
-      const args = name === "dispatch_task" ? { task: "看屏" } : {};
-      emit({ type: "response.output_item.done", item: {
-        type: "function_call", name, call_id: name, arguments: JSON.stringify(args),
-      } });
-    }
-    emit({ type: "response.completed", response: { id: "r1", output: [] } });
+    const request = { type: "session.delegation.created", delegation: { target: "client", id: "d1" }, offset_ms: 1100 };
+    send(request);
+    send({ type: "session.input_transcript.delta", start_ms: 0, end_ms: 500, delta: "帮我打开" });
+    send({ type: "session.input_transcript.delta", start_ms: 500, end_ms: 1000, delta: "记事本" });
+    send(request);
+    send({ type: "response.event", delegation_id: "d1", event: { type: "response.output_item.done",
+      item: { type: "function_call", name: "click_now", call_id: "bad", arguments: "{}" } } });
   });
   const child = require("node:child_process").fork(require.resolve("../src/rt-child"), [], { serialization: "advanced" });
   t.after(() => child.kill());
@@ -5617,22 +5615,22 @@ test("GPT-Live 语音子进程：握手、PCM 转换、委派、回灌与关闭"
   await waitFor(() => events.some((m) => m.type === "connected"));
   child.send({ cmd: "audio", buf: Buffer.alloc(3200) });
   child.send({ cmd: "interrupt", droppedSec: 0.3 });
+  await waitFor(() => received.some((m) => m.type === "session.thinking.append" && m.delegation_id === "d1"));
   child.send({ cmd: "standalone", content: "已完成" });
-  await waitFor(() => received.some((m) => m.type === "response.create")
-    && received.some((m) => m.type === "session.commentary.append"));
+  await waitFor(() => received.some((m) => m.type === "session.commentary.append" && m.delegation_id === "d1"));
   assert.deepEqual(request(), { reqUrl: "/v1/live/sessions", reqAuth: "Bearer test-key" });
   assert.equal(received[0].type, "session.start");
   const { session } = received[0];
   assert.equal(session.model, "gpt-live-1.2");
   assert.equal(session.audio.format.rate, 24000);
-  assert.deepEqual(session.delegation.responses.tools.map((x) => x.name), ["dispatch_task", "stop_task"]);
+  assert.deepEqual(session.delegation, { type: "client" });
   assert.equal(Buffer.from(received.find((m) => m.type === "session.input_audio.append").audio, "base64").length, 4800);
   assert.deepEqual([...decodeF32(events.find((e) => e.event === "audio").fields.audio)], [0.5, -1]);
   assert.equal(events.find((e) => e.type === "interrupt_done").droppedSec, 0.3);
-  assert.deepEqual(events.filter((e) => e.type === "tool_call").map((e) => e.name), ["dispatch_task", "stop_task"]);
-  const results = received.filter((m) => m.type === "response.item.create");
-  assert.deepEqual(results.map((r) => JSON.parse(r.item.output).status), ["accepted", "rejected", "accepted"]);
-  assert.equal(received.filter((m) => m.type === "response.create").length, 1);
+  const calls = events.filter((e) => e.type === "tool_call");
+  assert.deepEqual(calls.map((e) => e.name), ["dispatch_task"]);
+  assert.equal(calls[0].arguments.task, "帮我打开记事本");
+  assert(!received.some((m) => m.type.startsWith("response.")));
   child.send({ cmd: "close" });
   await waitFor(() => received.some((m) => m.type === "session.close"));
 });
@@ -5646,4 +5644,76 @@ test("GPT-Live 拒绝不安全地址，启动失败时不推送音频", async (t
   client.pushPcm16(Buffer.alloc(32));
   await assert.rejects(ready, /invalid_model/);
   assert.deepEqual(received.map((msg) => msg.type), ["session.start"]);
+});
+
+test("GPT-Live 客户端委派：仅消费匹配的用户原话，改口沿用执行入口，暂停与急停不需委派", async (t) => {
+  const { GPTLiveClient } = require("../src/gpt-live-front");
+  const { RealtimeVoiceManager } = require("../src/realtime-voice");
+  const tasks = [], controls = [], replies = [];
+  const manager = new RealtimeVoiceManager({
+    setStatus() {},
+    launchTask(task, opts) { tasks.push({ task, opts }); return { token: tasks.length }; },
+    pauseActions(reason) { controls.push(reason); },
+    resumeActions(reason) { controls.push(reason); },
+    cancelTask(reason) { controls.push(reason); },
+  });
+  Object.assign(manager, { active: true, ready: true, isLive: true });
+  const client = new GPTLiveClient({
+    voiceOut: false,
+    onEvent: (event, fields) => manager._onChildMessage({ type: "event", event, fields }),
+    onToolCall: ({ name, arguments: args }) => manager._handleToolCall(name, args),
+  });
+  client.ready = true;
+  client.send = (type, fields) => replies.push({ type, ...fields });
+  t.after(() => client.close());
+  const say = (start, delta) => client.handle({
+    type: "session.input_transcript.delta", start_ms: start, end_ms: start + 500, delta,
+  });
+  const delegate = (offset, id = String(offset)) => client.handle({
+    type: "session.delegation.created", offset_ms: offset, delegation: { target: "client", id },
+  });
+  const flush = () => { clearTimeout(client.timer); return client.flush(); };
+  say(0, "打开微信");
+  await flush();
+  assert.equal(tasks.length, 0);
+  delegate(600);
+  await flush();
+  delegate(700, "600");
+  delegate(800);
+  await flush();
+  assert.equal(tasks.length, 1);
+  say(2000, "不对，我是说打开浏览器");
+  delegate(2600);
+  await flush();
+  assert.deepEqual(tasks[1], { task: "不对，我是说打开浏览器", opts: { mergeContext: true } });
+  say(4000, "等一下");
+  await flush();
+  manager.onVadSpeechStart();
+  manager.onVadSpeechEnd();
+  assert.equal(manager.voicePaused, true);
+  say(6000, "继续");
+  delegate(6600);
+  await flush();
+  assert.equal(controls.at(-1), "voice_resume");
+  say(8000, "停停停");
+  await flush();
+  assert.equal(controls.at(-1), "voice_stop");
+  delegate(8600);
+  await flush();
+  for (const [i, phrase] of ["今天天气怎么样", "允许", "怎么打开微信", "打开", "不要点击确认", "打开它", "打开微信吗？"].entries()) {
+    const start = 10000 + i * 2000;
+    say(start, phrase);
+    delegate(start + 600);
+    await flush();
+  }
+  say(25000, "打开记事本");
+  delegate(30000);
+  await flush();
+  say(32000, "打开微信，");
+  delegate(32500);
+  say(32500, "停停停");
+  await flush();
+  assert.equal(controls.filter((x) => x === "voice_stop").length, 2);
+  assert.equal(tasks.length, 2);
+  assert(replies.every((r) => r.type === "session.thinking.append"));
 });

@@ -180,7 +180,7 @@ npm start
 | **DeepSeek** | `https://api.deepseek.com/v1` | `deepseek-flash` |
 
 2. **或直接用开箱预置档**：下拉框里已内置 **DeepSeek 云端**（填 Key 即用）与 **本地 · Qwen4（llama.cpp）**（默认 `http://127.0.0.1:8080/v1`，见第 4 步），懒得手动填地址可直接选。
-3. **语音方式（可选，二选一）**：只想先打字体验可暂时不管；需要语音控制时，既可以按第 4 步拉起本地 ASR，也可以在「设置 → 模型 → 语音方式」切到 **「实时语音对话」**，按需选择 **面壁 MiniCPM-o 5.5**、**阿里云 Qwen-Omni Realtime**（`qwen3.8-omni-flash-realtime`）、**阶跃 StepAudio 2.5 Realtime**（`stepaudio-2.5-realtime`）、**OpenAI GPT-Live-1.2**（委派模型 `gpt-6-luna`）或任意 **自定义 OpenAI Realtime**（`wss://` 或本机 `ws://127.0.0.1`）实时语音接口，详见[模型连接指南](docs/model-setup.md)。
+3. **语音方式（可选，二选一）**：只想先打字体验可暂时不管；需要语音控制时，既可以按第 4 步拉起本地 ASR，也可以在「设置 → 模型 → 语音方式」切到 **「实时语音对话」**，按需选择 **面壁 MiniCPM-o 5.5**、**阿里云 Qwen-Omni Realtime**（`qwen3.8-omni-flash-realtime`）、**阶跃 StepAudio 2.5 Realtime**（`stepaudio-2.5-realtime`）、**OpenAI GPT-Live-1.2**（由已选视觉模型执行任务）或任意 **自定义 OpenAI Realtime**（`wss://` 或本机 `ws://127.0.0.1`）实时语音接口，详见[模型连接指南](docs/model-setup.md)。
 
 | 视觉模型配置（自定义任意厂商与预置切换） | 面壁 MiniCPM-o 5.5 实时语音配置 |
 | :---: | :---: |

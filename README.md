@@ -180,7 +180,7 @@ Click the gear icon on the floating bar to open **Settings -> Models**:
 | **DeepSeek** | `https://api.deepseek.com/v1` | `deepseek-flash` |
 
 2. **Or Pick a Built-in Preset**: AirPilot ships with two ready-to-use presets in the dropdown — **DeepSeek Cloud** (`deepseek-flash`, paste your key in **Manage**) and **Local · Qwen4 (llama.cpp)** (`http://127.0.0.1:8080/v1`, see Step 4).
-3. **Voice Input (Optional — Two Ways)**: Skip this if you want to try text input first. For voice control, either start local ASR in Step 4, or switch **Settings -> Models -> Voice Mode** to **Realtime Voice** and choose **ModelBest MiniCPM-o 5.5**, **Alibaba Cloud Qwen-Omni Realtime** (`qwen3.8-omni-flash-realtime`), **StepFun StepAudio 2.5 Realtime** (`stepaudio-2.5-realtime`), **OpenAI GPT-Live-1.2** (with Responses delegation to `gpt-6-luna`), or any **Custom OpenAI Realtime** (`wss://` or local `ws://127.0.0.1`) endpoint. See [Model Setup](docs/model-setup.md) for details.
+3. **Voice Input (Optional — Two Ways)**: Skip this if you want to try text input first. For voice control, either start local ASR in Step 4, or switch **Settings -> Models -> Voice Mode** to **Realtime Voice** and choose **ModelBest MiniCPM-o 5.5**, **Alibaba Cloud Qwen-Omni Realtime** (`qwen3.8-omni-flash-realtime`), **StepFun StepAudio 2.5 Realtime** (`stepaudio-2.5-realtime`), **OpenAI GPT-Live-1.2** (client delegation to AirPilot using your selected vision model), or any **Custom OpenAI Realtime** (`wss://` or local `ws://127.0.0.1`) endpoint. See [Model Setup](docs/model-setup.md) for details.
 
 | Vision Model Setup (Custom & Built-in Presets) | Realtime Voice Setup (ModelBest MiniCPM-o 5.5) |
 | :---: | :---: |

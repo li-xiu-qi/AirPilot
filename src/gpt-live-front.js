@@ -1,6 +1,6 @@
 const { randomUUID } = require("node:crypto");
 const { RtWebSocket } = require("./rt-ws");
-const { FRONT_TOOLS, DEFAULT_ROLE_PROMPT } = require("./o5-front");
+const { control } = require("./core");
 const { isLocalWsUrl } = require("./openai-rt-front");
 
 const LIVE_URL = "wss://api.openai.com/v1/live/sessions";
@@ -23,6 +23,22 @@ function resample(pcm, state) {
   return out.subarray(0, pos);
 }
 
+const LIVE_INSTRUCTIONS = [
+  "你是 AirPilot 的语音前台，用简短中文对话。只有明确的电脑操作、看屏、改口和任务控制请求才委派给客户端。",
+  "闲聊、问题解释、操作示例和含糊指代不派发。缺少目标时询问用户。用户打断时立即停嘴。",
+  "可简短承接，但收到后台核验结果之前不能声称完成。需要确认时只提醒用户在电脑上亲自处理，不能代为批准。",
+].join("\n");
+
+// 委派也可能来自普通问答。只把有明确操作和目标的用户原话送给执行器。
+function isDesktopRequest(text) {
+  if (!text || text.length > 300 || /[?？]|(?:吗|什么|如何|怎么|为什么|举例|假如|如果|不要|别再|不用|无需|别点|先别|取消|算了|暂停|等一下)/.test(text)) return false;
+  const task = text.replace(/^(?:不对|改成|我是说|请你|请|麻烦你|帮我|给我|现在|再|[，,\s])+/u, "");
+  if (/^(?:打开|点击|删除|发送|关闭)(?:这个|它|那个|一下|一下这个)[。！!]*$/.test(task)) return false;
+  return /^(?:打开|启动|运行|关闭|切换到?|查找|查一下|搜索|输入|填写|点击|点开|选择|选中|复制|粘贴|移动|拖动|保存|新建|创建|删除|发送|整理|修改|更改|调整|设置|查看|看看|看一下|读出|总结|截取|访问|下载|播放|进入|返回|滚动|翻到|定位|安装|卸载|导出|导入|找到|写入|重命名|双击|右击|按下|扫描|检查|识别|分析|对比|提取|浏览|切到|关掉|关上|点一下|在.{1,25}(?:中|上|里)|(?:把|将).{1,30}(?:改为|改成|移到|复制到|保存到|发给))[^\s，。！？,.!]+/.test(task)
+    || /^(?:看屏|截屏|截图|刷新页面|向[上下]滚动|返回桌面|显示桌面)[。！!]*$/.test(task)
+    || /^(?:(?:please|can you) )?(?:open|close|click|type|search|launch|switch to|scroll|show me)\s+\S/i.test(task);
+}
+
 class GPTLiveClient {
   constructor(opts = {}) {
     this.url = opts.url || opts.realtimeUrl || LIVE_URL;
@@ -35,8 +51,10 @@ class GPTLiveClient {
     this.closed = false;
     this.seq = 0;
     this.input = { phase: 0 };
-    this.responses = new Map();
-    this.calls = new Set();
+    this.ids = new Set();
+    this.lastOffset = -1;
+    this.consumed = -1;
+    this.taskId = null;
   }
 
   send(type, fields = {}) {
@@ -54,6 +72,7 @@ class GPTLiveClient {
     return new Promise((resolve, reject) => {
       const fail = (err) => {
         clearTimeout(timer);
+        clearTimeout(this.timer);
         if (err.statusCode === 429) err.busy = true;
         if (this.ready && !this.closed) this.onEvent("disconnected", {});
         this.ready = false;
@@ -67,17 +86,10 @@ class GPTLiveClient {
       ws.on("open", () => {
         const session = {
           model: this.model,
-          instructions: DEFAULT_ROLE_PROMPT + "\n收到电脑操作、改口或停止要求时立即委派给后台处理。" +
+          instructions: LIVE_INSTRUCTIONS +
             (this.voiceOut ? "" : "保持静音，仅委派任务。"),
           audio: { format: { type: "audio/pcm", rate: 24000 }, output: { voice: "marin" } },
-          delegation: {
-            type: "responses",
-            responses: {
-              model: "gpt-6-luna",
-              instructions: DEFAULT_ROLE_PROMPT,
-              tools: FRONT_TOOLS.map((tool) => ({ type: "function", ...tool.function, strict: false })),
-            },
-          },
+          delegation: { type: "client" },
         };
         if (!this.send("session.start", { session })) fail(Error("Live 初始化失败"));
       });
@@ -115,52 +127,83 @@ class GPTLiveClient {
       this.onEvent("speech_text", { text: ev.delta });
     } else if (ev.type === "session.output_transcript.done") {
       this.onEvent("turn_end", {});
-    } else if (ev.type === "response.event" && ev.event) {
-      this.handleResponse(ev.delegation_id, ev.event);
+    } else if (ev.type === "session.input_transcript.delta") {
+      this.receiveTranscript(ev);
+    } else if (ev.type === "session.delegation.created") {
+      this.receiveDelegation(ev);
     }
   }
 
-  handleResponse(id, event) {
-    if (!id) return;
-    if (event.type === "response.created" && event.response?.id) {
-      this.responses.set(id, { responseId: event.response.id, items: [] });
-      return;
+  // 委派只有音频时间戳，不携带任务文本。只消费当前用户语段一次。
+  receiveDelegation({ delegation, offset_ms: offset }) {
+    const id = delegation?.id;
+    if (delegation?.target !== "client" || typeof id !== "string" || !id ||
+        !Number.isFinite(offset) || offset <= this.lastOffset || this.ids.has(id)) return;
+    this.ids.add(id);
+    this.lastOffset = offset;
+    this.pending = { id, offset };
+    this.schedule();
+  }
+
+  receiveTranscript({ start_ms: start, end_ms: end, delta }) {
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end < start ||
+        typeof delta !== "string" || !delta || start < this.consumed || end <= this.consumed) return;
+    if (this.turn && start - this.turn.end > 850) this.turn = null;
+    // 同一短停顿内的改口或急停优先于先前尚未派出的目标。
+    if (this.turn && /^(?:不对[，,]|我是说|停停|别点了|急停)/.test(delta.trim())) this.turn = null;
+    const turn = this.turn ??= { start, end, text: "" };
+    if (start < turn.start || end < turn.end) return;
+    turn.end = end;
+    turn.text = (turn.text + delta).slice(0, 301);
+    this.schedule();
+  }
+
+  schedule() {
+    clearTimeout(this.timer);
+    // 转录和委派可乱序到达。等待短暂静默，避免把一个词或半句话当成完整命令。
+    const delay = this.pending && !this.turn ? 1200 : 350;
+    this.timer = setTimeout(() => this.flush().catch(() => {
+      if (!this.closed) this.onEvent("session_error", { message: "语音任务交接失败" });
+    }), delay);
+    this.timer.unref?.();
+  }
+
+  async flush() {
+    if (!this.ready || this.closed) return;
+    const turn = this.turn;
+    const pending = this.pending;
+    const text = turn?.text.trim() || "";
+    const compact = text.replace(/[，,。！!\s]/g, "");
+    const intent = control(text) || (/(?:停{2,}|别点了|急停|取消任务|停下来|停下|别动了|算了)$/.test(compact)
+      || /(?:^|[，,。！!\s])(?:停|停止|取消)[。！!]*$/.test(text) ? "cancel" : "");
+    const matched = pending && turn && turn.start <= pending.offset &&
+      turn.end <= pending.offset + 350 && pending.offset - turn.end <= 3000;
+    if (!pending && intent !== "cancel" && intent !== "pause") return;
+    this.pending = null;
+    if (turn && ((pending && turn.start <= pending.offset) || intent === "cancel" || intent === "pause")) {
+      this.consumed = turn.end;
+      this.turn = null;
     }
-    const batch = this.responses.get(id);
-    if (!batch || (event.response?.id && event.response.id !== batch.responseId)) return;
-    if (event.type === "response.output_item.done" && event.item?.type === "function_call") {
-      const item = event.item;
-      if (!item.call_id || this.calls.has(item.call_id)) return;
-      this.calls.add(item.call_id);
-      batch.items.push(item);
-    } else if (event.type === "response.completed") {
-      this.responses.delete(id);
-      if (batch.items.length) this.submit(batch.items).catch(() =>
-        this.onEvent("session_error", { message: "Live 工具结果发送失败" }));
-    } else if (["response.failed", "response.incomplete", "response.cancelled", "error"].includes(event.type)) {
-      this.responses.delete(id);
-      this.onEvent("session_error", { message: "Live 任务委派未完成" });
+    const id = matched ? pending.id : null;
+    if (intent === "cancel") {
+      this.taskId = null;
+      const result = await this.onToolCall({ name: "stop_task", arguments: {} });
+      this.report(id, result?.message || "已请求停止。");
+    } else if (intent === "pause" || (matched && intent === "resume")) {
+      this.onEvent("voice_control", { intent });
+      if (id) this.report(id, "已将控制请求交给客户端。", true);
+    } else if (matched && isDesktopRequest(text)) {
+      this.taskId = id;
+      const result = await this.onToolCall({ name: "dispatch_task", arguments: { task: text } });
+      if (this.taskId === id) this.report(id, result?.message || "未确认受理状态。", result?.status === "accepted");
+    } else if (pending) {
+      this.report(pending.id, "没有执行操作。如用户需要操作电脑，请让用户说完整的操作与目标。");
     }
   }
 
-  async submit(items) {
-    for (const item of items) {
-      if (this.closed) return;
-      let result = { status: "rejected" };
-      try {
-        const args = JSON.parse(item.arguments);
-        const valid = item.name === "dispatch_task" ? typeof args?.task === "string" && args.task.trim()
-          : item.name === "stop_task" && args && typeof args === "object" && !Array.isArray(args)
-            && (args.reason === undefined || typeof args.reason === "string");
-        if (valid) result = await this.onToolCall({ name: item.name, arguments: args });
-      } catch {
-        result = { status: "error" };
-      }
-      if (!this.send("response.item.create", {
-        item: { type: "function_call_output", call_id: item.call_id, output: JSON.stringify(result) },
-      })) return;
-    }
-    this.send("response.create");
+  report(id, content, silent = false) {
+    return this.send(this.voiceOut && !silent ? "session.commentary.append" : "session.thinking.append",
+      { delegation_id: id, content: String(content).slice(0, 220) });
   }
 
   pushPcm16(buf) {
@@ -176,13 +219,12 @@ class GPTLiveClient {
 
   async sendStandaloneEvent(content, tag = "") {
     const text = ("[系统事件 " + tag + "] " + content).slice(0, 220);
-    const ok = this.send(this.voiceOut ? "session.commentary.append" : "session.thinking.append",
-      { delegation_id: null, content: text });
-    return { ok };
+    return { ok: this.report(this.taskId, text) };
   }
 
   close() {
     if (this.closed) return;
+    clearTimeout(this.timer);
     if (this.ready) this.send("session.close");
     this.closed = true;
     this.ready = false;

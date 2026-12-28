@@ -141,7 +141,7 @@ DashScope 提供 OpenAI 兼容接口，适合不方便在本地跑大参数模�
 - **面壁 MiniCPM-o 5.5**（`modelbest`）：默认端点 `wss://api.modelbest.cn/v1/realtime`，模型 `minicpm-o5-realtime`。
 - **阿里云 Qwen-Omni Realtime**（`qwen_realtime`，走 OpenAI Realtime 兼容协议）：端点 `wss://dashscope.aliyuncs.com/api-ws/v1/realtime`（或控制台分配的区域地址），模型 `qwen3.8-omni-flash-realtime`，填写百炼 DashScope API Key。
 - **阶跃 StepAudio 2.5 Realtime**（`stepfun_realtime`，走 OpenAI Realtime 兼容协议）：端点 `wss://api.stepfun.com/v1/realtime`（Step Plan 套餐走 `wss://api.stepfun.com/step_plan/v1/realtime`），模型 `stepaudio-2.5-realtime`，填写阶跃星辰 API Key。
-- **OpenAI GPT-Live-1.2**（`gpt_live`）：使用 [Live WebSocket](https://developers.openai.com/api/docs/guides/voice-websockets) 地址 `wss://api.openai.com/v1/live/sessions`，模型 `gpt-live-1.2`。请填写 OpenAI API Key，并确认账号可用 [Responses 委派](https://developers.openai.com/api/docs/guides/live-delegation) 模型 `gpt-6-luna`。语音及任务上下文会发送至 OpenAI，委派可能另计费。看屏和执行仍由已选视觉模型负责，Live 不接收桌面视频。
+- **OpenAI GPT-Live-1.2**（`gpt_live`）：使用 [Live WebSocket](https://developers.openai.com/api/docs/guides/voice-websockets) 地址 `wss://api.openai.com/v1/live/sessions`，模型 `gpt-live-1.2`。请填写 OpenAI API Key。通过[客户端委派](https://developers.openai.com/api/docs/guides/live-delegation)将语音请求交给 AirPilot，沿用当前视觉模型看屏和执行，不必另配委派模型。语音及任务反馈会发送至 OpenAI，Live 不接收桌面视频。请明确说出操作和目标，例如“帮我打开记事本”。转录不完整或任务不明确时，请重新说出完整指令。需要确认的操作仍须在电脑上手动确认。
 - **自定义 OpenAI Realtime**（`openai_realtime`）：支持 OpenAI 官方 `wss://api.openai.com/v1/realtime`（如 `gpt-4o-realtime-preview`）以及任意兼容 OpenAI Realtime 事件协议的第三方或本机 `ws://127.0.0.1` 网关（本机回环地址密钥可留空）。
 
 后台看屏干活的模型不用换，仍是「视觉模型」里当前绑定的档案。
