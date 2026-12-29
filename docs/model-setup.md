@@ -140,13 +140,13 @@ DashScope 提供 OpenAI 兼容接口，适合不方便在本地跑大参数模�
 
 - **面壁 MiniCPM-o 5.5**（`modelbest`）：默认端点 `wss://api.modelbest.cn/v1/realtime`，模型 `minicpm-o5-realtime`。
 - **阿里云 Qwen-Omni Realtime**（`qwen_realtime`，走 OpenAI Realtime 兼容协议）：端点 `wss://dashscope.aliyuncs.com/api-ws/v1/realtime`（或控制台分配的区域地址），模型 `qwen3.8-omni-flash-realtime`，填写百炼 DashScope API Key。
-- **阶跃 StepAudio 2.5 Realtime**（`stepfun_realtime`，走 OpenAI Realtime 兼容协议）：端点 `wss://api.stepfun.com/v1/realtime`（Step Plan 套餐走 `wss://api.stepfun.com/step_plan/v1/realtime`），模型 `stepaudio-2.5-realtime`，填写阶跃星辰 API Key。
+- **阶跃 StepAudio 3 Realtime**（`stepfun_realtime`，走 OpenAI Realtime 兼容协议）：端点 `wss://api.stepfun.com/v1/realtime`（Step Plan 套餐走 `wss://api.stepfun.com/step_plan/v1/realtime`），模型 `stepaudio-3-realtime`，填写阶跃星辰 API Key。
 - **OpenAI GPT-Live-1.2**（`gpt_live`）：使用 [Live WebSocket](https://developers.openai.com/api/docs/guides/voice-websockets) 地址 `wss://api.openai.com/v1/live/sessions`，模型 `gpt-live-1.2`。请填写 OpenAI API Key。通过[客户端委派](https://developers.openai.com/api/docs/guides/live-delegation)将语音请求交给 AirPilot，沿用当前视觉模型看屏和执行，不必另配委派模型。语音及任务反馈会发送至 OpenAI，Live 不接收桌面视频。可以直接说“我想看看昨天那份报表”，无需使用固定操作词。委派后，视觉模型会结合当前画面判断意图。目标不清时可先追问。协作模式下，可在核对确认卡后口头回答或使用按钮。
 - **自定义 OpenAI Realtime**（`openai_realtime`）：支持 OpenAI 官方 `wss://api.openai.com/v1/realtime`（如 `gpt-4o-realtime-preview`）以及任意兼容 OpenAI Realtime 事件协议的第三方或本机 `ws://127.0.0.1` 网关（本机回环地址密钥可留空）。
 
 后台看屏干活的模型不用换，仍是「视觉模型」里当前绑定的档案。
 
-1. 确认你选用的实时语音平台账号已开通对应实时模型权限（面壁 `minicpm-o5-realtime`、阿里云百炼 `qwen3.8-omni-flash-realtime`、阶跃星辰 `stepaudio-2.5-realtime` 或 OpenAI Realtime / GPT-Live），并在控制台创建 API 密钥（本机回环 `ws://127.0.0.1` 网关可不填密钥）。
+1. 确认你选用的实时语音平台账号已开通对应实时模型权限（面壁 `minicpm-o5-realtime`、阿里云百炼 `qwen3.8-omni-flash-realtime`、阶跃星辰 `stepaudio-3-realtime` 或 OpenAI Realtime / GPT-Live），并在控制台创建 API 密钥（本机回环 `ws://127.0.0.1` 网关可不填密钥）。
 2. 先按前文配好「视觉模型」的密钥与连通性，否则前台把活派下去后后台没有可用的看屏模型。
 3. 打开「设置 → 模型 → 语音方式」，把下拉从「语音识别」改为「实时语音对话」，在下方「实时服务」选择目标厂商（非面壁服务可编辑「实时地址」与「实时模型」），填入「实时语音密钥」（或通过 `apiKeyEnv` 如 `AIRPILOT_REALTIME_API_KEY` 注入环境变量）后点「保存」。同一服务留空会沿用已保存的密钥。更换服务、地址或档案类型后请重新填写对应密钥，旧密钥和原有环境变量绑定不会自动带到新服务；界面保存的密钥由 Windows 系统安全存储加密写入本机配置，不会明文落盘。
 4. 「语音回复与播报」默认勾选。不想让它出声时取消勾选并保存即可进入静音纯控制模式，不需要换密钥或换模型。

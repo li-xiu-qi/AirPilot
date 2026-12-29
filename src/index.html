@@ -85,7 +85,7 @@
                   <select id="rtProvider">
                     <option value="modelbest">面壁 MiniCPM-o 5.5</option>
                     <option value="qwen_realtime">阿里云 Qwen-Omni Realtime</option>
-                    <option value="stepfun_realtime">阶跃 StepAudio 2.5 Realtime</option>
+                    <option value="stepfun_realtime">阶跃 StepAudio 3 Realtime</option>
                     <option value="gpt_live">OpenAI GPT-Live-1.2</option>
                     <option value="openai_realtime">自定义 OpenAI Realtime</option>
                   </select>
@@ -106,6 +106,8 @@
               <div class="bindItem" id="rtKeyRow" hidden>
                 <div class="bindLine">
                   <label for="rtKeyInput">实时语音密钥</label>
+                  <span id="rtKeyStatus" role="status" hidden></span>
+                  <button type="button" class="textBtn accent" id="changeRtKey" hidden>更换密钥</button>
                   <input id="rtKeyInput" type="password" autocomplete="off" placeholder="面壁开放平台 API 密钥" />
                 </div>
               </div>
@@ -141,20 +143,27 @@
                 <option value="take">移动鼠标</option>
               </select>
             </div>
+            <label class="toggle" for="showTranscript">显示语音识别字幕<input type="checkbox" id="showTranscript" checked /></label>
             <h2>安全与隐私</h2>
             <div class="formRow">
               <label for="approval">确认方式</label>
               <select id="approval">
                 <option value="always">每步都问</option>
-                <option value="low_risk">协作模式（开麦可语音确认）</option>
+                <option value="low_risk">协作模式 · 开麦可语音确认</option>
                 <option value="session">同类只问一次</option>
               </select>
             </div>
-            <div class="toggleRow">
-              <label class="toggle" for="showTranscript">识别字幕<input type="checkbox" id="showTranscript" checked /></label>
-              <label class="toggle" for="recordTrajectories">本地记录<input type="checkbox" id="recordTrajectories" /></label>
-              <label class="toggle" for="opaqueDrawCanvas">不透明画布<input type="checkbox" id="opaqueDrawCanvas" /></label>
-              <label class="toggle" for="overlayCaptureProtection">隐藏覆盖层<input type="checkbox" id="overlayCaptureProtection" /></label>
+            <div class="generalOption">
+              <label class="toggle" for="overlayCaptureProtection">截图和录屏时隐藏绘图<input type="checkbox" id="overlayCaptureProtection" aria-describedby="captureScope" /></label>
+              <p id="captureScope">你仍能看到绘图。仅对模型截图和支持此功能的录屏工具生效。</p>
+            </div>
+            <div class="generalOption">
+              <label class="toggle" for="recordTrajectories">在本机保存操作记录和截图<input type="checkbox" id="recordTrajectories" aria-describedby="recordScope" /></label>
+              <p id="recordScope">含指令、步骤、结果和部分操作前的截图，可能涉及隐私。关闭后保留旧记录。</p>
+            </div>
+            <div class="generalOption">
+              <label class="toggle" for="opaqueDrawCanvas">绘图时使用浅色背景<input type="checkbox" id="opaqueDrawCanvas" aria-describedby="canvasScope" /></label>
+              <p id="canvasScope">开启后用浅色画布遮住桌面，关闭时直接在桌面上绘图。</p>
             </div>
           </div>
         </div>

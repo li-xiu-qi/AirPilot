@@ -162,9 +162,13 @@ function save() {
 function publicSettings() {
   const { asrKey, visionKey, kimiKey, profileKeys, ...rest } = cfg;
   const profileHasKey = {};
-  for (const [id, p] of Object.entries(cfg.profiles))
-    profileHasKey[id] = !!profileKeys[id] || !!(p.apiKeyEnv && process.env[p.apiKeyEnv]);
-  return { ...rest, profileHasKey, hasKimi: profileHasKey.kimi };
+  const profileKeySources = {};
+  for (const [id, p] of Object.entries(cfg.profiles)) {
+    const source = profileKeys[id] ? "profile" : p.apiKeyEnv && process.env[p.apiKeyEnv]?.trim() ? "env" : "";
+    profileKeySources[id] = source;
+    profileHasKey[id] = !!source;
+  }
+  return { ...rest, profileHasKey, profileKeySources, hasKimi: profileHasKey.kimi };
 }
 
 // 一次性轻提示：只在首次显示，超时或用户操作后写入配置标记，之后不再出现

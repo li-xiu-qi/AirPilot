@@ -96,11 +96,12 @@ function syncRtCapture(s) {
 const RT_UI_DEFAULTS = {
   modelbest: { url: "wss://api.modelbest.cn/v1/realtime", model: "minicpm-o5-realtime", keyHint: "面壁开放平台 API 密钥" },
   qwen_realtime: { url: "wss://dashscope.aliyuncs.com/api-ws/v1/realtime", model: "qwen3.8-omni-flash-realtime", keyHint: "阿里云百炼 DashScope API 密钥" },
-  stepfun_realtime: { url: "wss://api.stepfun.com/v1/realtime", model: "stepaudio-2.5-realtime", keyHint: "阶跃星辰 StepFun API 密钥" },
+  stepfun_realtime: { url: "wss://api.stepfun.com/v1/realtime", model: "stepaudio-3-realtime", keyHint: "阶跃星辰 StepFun API 密钥" },
   gpt_live: { url: "wss://api.openai.com/v1/live/sessions", model: "gpt-live-1.2", keyHint: "OpenAI API Key" },
   openai_realtime: { url: "wss://api.openai.com/v1/realtime", model: "gpt-4o-realtime-preview", keyHint: "API 密钥（本机 ws:// 可留空）" },
 };
 
+let replacingRtKey = false;
 function updateRtFields(resetPreset = false) {
   const isRt = $("voiceFront").value === "realtime";
   const prov = $("rtProvider")?.value || "modelbest";
@@ -120,9 +121,17 @@ function updateRtFields(resetPreset = false) {
     $("rtModelInput").value = preset.model;
   }
   const saved = current.cfg?.profiles?.["realtime-o5"];
-  $("rtKeyInput").placeholder = saved?.provider === prov && saved.url === $("rtUrlInput").value.trim() && current.cfg?.profileHasKey?.["realtime-o5"]
-    ? "已保存，留空保持不变"
-    : preset.keyHint;
+  const input = $("rtKeyInput");
+  const same = saved?.provider === prov && saved.url === $("rtUrlInput").value.trim();
+  const source = same && current.cfg?.profileKeySources?.["realtime-o5"];
+  if (!source || resetPreset) replacingRtKey = false;
+  const showStatus = !!source && !replacingRtKey;
+  $("rtKeyStatus").hidden = !showStatus;
+  $("rtKeyStatus").textContent = showStatus ? "••••••••　" + (source === "env" ? "来自环境变量" : "已配置") : "";
+  input.hidden = showStatus;
+  input.placeholder = source ? "输入新密钥，留空保留原密钥" : preset.keyHint;
+  $("changeRtKey").hidden = !source;
+  $("changeRtKey").textContent = replacingRtKey ? "取消" : "更换密钥";
 }
 
 // 内部角色 id 不变（供保存与评测兼容），界面一律用短中文标签
@@ -403,6 +412,7 @@ async function fill(c, full) {
   if ($("rtUrlInput")) $("rtUrlInput").value = rtProf.url || RT_UI_DEFAULTS[rtProv].url;
   if ($("rtModelInput")) $("rtModelInput").value = rtProf.model || RT_UI_DEFAULTS[rtProv].model;
   $("rtKeyInput").value = "";
+  replacingRtKey = false;
   $("rtVoiceOut").checked = c.rtVoiceOut !== false;
   updateRtFields();
   $("showTranscript").checked = c.showTranscript !== false;
@@ -503,6 +513,12 @@ for (const btn of document.querySelectorAll(".manageBtn")) {
 
 $("mode").onchange = renderRoleMatrix;
 $("voiceFront").onchange = () => updateRtFields(false);
+$("changeRtKey").onclick = () => {
+  replacingRtKey = !replacingRtKey;
+  $("rtKeyInput").value = "";
+  updateRtFields();
+  if (replacingRtKey) $("rtKeyInput").focus();
+};
 $("rtUrlInput").addEventListener("input", () => {
   $("rtKeyInput").value = "";
   updateRtFields(false);

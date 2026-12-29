@@ -36,7 +36,7 @@ Before running any installer or writing config, ask the user:
    - **Realtime Voice** — choose one:
      - ModelBest MiniCPM-o 5.5 (`provider: "modelbest"`, `wss://api.modelbest.cn/v1/realtime`, `minicpm-o5-realtime`)
      - Alibaba Cloud Qwen-Omni Realtime (`provider: "qwen_realtime"`, `wss://dashscope.aliyuncs.com/api-ws/v1/realtime`, `qwen3.8-omni-flash-realtime`)
-     - StepFun StepAudio 2.5 Realtime (`provider: "stepfun_realtime"`, `wss://api.stepfun.com/v1/realtime` or Step Plan `wss://api.stepfun.com/step_plan/v1/realtime`, `stepaudio-2.5-realtime`)
+     - StepFun StepAudio 3 Realtime (`provider: "stepfun_realtime"`, `wss://api.stepfun.com/v1/realtime` or Step Plan `wss://api.stepfun.com/step_plan/v1/realtime`, `stepaudio-3-realtime`)
      - Custom OpenAI Realtime (`provider: "openai_realtime"`, `wss://api.openai.com/v1/realtime` or local `ws://127.0.0.1:...`)
    - **Local ASR (`Qwen3-ASR-1.7B`)** via `llama.cpp` on `http://127.0.0.1:8090/v1`
 3. If the user chose a cloud vision or realtime voice provider, ask them for the corresponding API key(s) (or confirm the environment variable is already set). Also check if they are in China mainland (if so, use the `-ChinaMirror` / `--china-mirror` flag and `HF_ENDPOINT=https://hf-mirror.com`).

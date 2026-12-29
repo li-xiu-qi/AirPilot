@@ -5534,7 +5534,7 @@ test("OpenAI Realtime 兼容客户端（OpenAI / Qwen-Omni）：握手、2 工�
   assert.equal(cfgEnv.profiles["realtime-o5"].apiKeyEnv, "AIRPILOT_REALTIME_API_KEY");
   const cfgStep = models.normalizeSettings({ voiceFront: "realtime", profiles: { "realtime-o5": { kind: "realtime", provider: "stepfun_realtime" } } });
   assert.equal(cfgStep.profiles["realtime-o5"].protocol, "openai_realtime");
-  assert.equal(cfgStep.profiles["realtime-o5"].model, "stepaudio-2.5-realtime");
+  assert.equal(cfgStep.profiles["realtime-o5"].model, "stepaudio-3-realtime");
   assert(cfgStep.profiles["realtime-o5"].url.includes("api.stepfun.com"));
 
   // 3. 本地模型配方包含 omni-qwen3
@@ -6019,4 +6019,21 @@ test("协作模式在新起声时撤销上句慢转写和迟到的同意判断",
   session.resumeTask();
   session.resolveConfirm(id, false);
   assert.equal(await done, false);
+});
+
+test("StepAudio 3 uses server VAD defaults and waits for tool registration", async (t) => {
+  const { OpenAIRealtimeClient } = require("../src/openai-rt-front");
+  const { port, received, request } = await mockVoiceServer(t, (msg, send) => {
+    if (msg.type !== "session.update") return;
+    send({ type: "session.created" });
+    setTimeout(() => send({ type: "session.updated" }), 200);
+  });
+  const c = new OpenAIRealtimeClient({ url: "ws://127.0.0.1:" + port + "/step_plan/v1/realtime", model: "stepaudio-3-realtime", maxRetries: 0 });
+  t.after(() => c.close());
+  const start = Date.now();
+  await c.connect();
+  assert(Date.now() - start >= 180);
+  assert(request().reqUrl.includes("/step_plan/v1/realtime?model=stepaudio-3-realtime"));
+  assert.deepEqual(received[0].session.turn_detection, { type: "server_vad" });
+  assert.deepEqual(received[0].session.tools.map(x => x.function.name).sort(), ["dispatch_task", "report_reply", "stop_task"]);
 });

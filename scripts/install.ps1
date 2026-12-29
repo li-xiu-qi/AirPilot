@@ -242,7 +242,7 @@ try {
       Write-Host "   [1] Text only / Local ASR later"
       Write-Host "   [2] Realtime Voice — ModelBest MiniCPM-o 5.5"
       Write-Host "   [3] Realtime Voice — Alibaba Cloud Qwen-Omni Realtime"
-      Write-Host "   [4] Realtime Voice — StepFun StepAudio 2.5 Realtime"
+      Write-Host "   [4] Realtime Voice — StepFun StepAudio 3 Realtime"
       Write-Host "   [5] Realtime Voice — Custom OpenAI Realtime (wss:// or local ws://127.0.0.1)"
       $rChoice = (Read-Host "   Select [1-5] (default 1)").Trim()
       if ($rChoice -in @("2","3","4","5")) {
@@ -259,8 +259,8 @@ try {
         } elseif ($rChoice -eq "4") {
           $sUrl = (Read-Host "   Realtime URL (Enter for wss://api.stepfun.com/v1/realtime; Step Plan: wss://api.stepfun.com/step_plan/v1/realtime)").Trim()
           if (-not $sUrl) { $sUrl = "wss://api.stepfun.com/v1/realtime" }
-          $sModel = (Read-Host "   Model ID (Enter for stepaudio-2.5-realtime)").Trim()
-          if (-not $sModel) { $sModel = "stepaudio-2.5-realtime" }
+          $sModel = (Read-Host "   Model ID (Enter for stepaudio-3-realtime)").Trim()
+          if (-not $sModel) { $sModel = "stepaudio-3-realtime" }
           $cfgObj.profiles["realtime-o5"] = @{ kind = "realtime"; provider = "stepfun_realtime"; url = $sUrl; model = $sModel; apiKeyEnv = "AIRPILOT_REALTIME_API_KEY" }
         } else {
           $oUrl = (Read-Host "   Realtime URL (Enter for wss://api.openai.com/v1/realtime)").Trim()

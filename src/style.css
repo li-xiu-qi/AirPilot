@@ -782,16 +782,21 @@ svg {
   width: 220px;
 }
 
-.toggleRow {
-  display: flex;
-  gap: 24px;
+#rtKeyStatus {
+  flex: 1;
+  font-size: 13px;
+  color: var(--ink);
 }
-.toggleRow .toggle {
-  flex: none;
-  justify-content: flex-start;
-  gap: 8px;
-  min-width: 0;
+#changeRtKey { order: 1; flex-shrink: 0; font-size: 13px; }
+#generalTab .toggle { height: 25px; }
+#generalTab .formRow { height: 40px; }
+#generalTab h2:not(:first-child) { margin-top: 6px; }
+.generalOption {
+  margin-top: 2px;
+  padding-top: 3px;
+  border-top: 1px solid var(--line-soft);
 }
+.generalOption p { font-size: 12px; line-height: 16px; color: var(--sub); margin: 0; }
 
 .toggle {
   display: flex;

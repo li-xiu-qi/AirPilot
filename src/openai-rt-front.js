@@ -51,6 +51,7 @@ class OpenAIRealtimeClient {
     this.apiKey = String(opts.apiKey || "").trim();
     this.model = String(opts.model || DEFAULT_OPENAI_RT_MODEL).trim() || DEFAULT_OPENAI_RT_MODEL;
     this.realtimeUrl = String(opts.url || opts.realtimeUrl || DEFAULT_OPENAI_RT_URL).trim();
+    this.stepAudio = this.model === "stepaudio-3-realtime";
     this.voiceOut = opts.voiceOut !== false;
     this.maxRetries = Number.isFinite(Number(opts.maxRetries)) ? Math.max(0, Number(opts.maxRetries)) : 2;
     this.retryScale = Number.isFinite(Number(opts.retryScale)) ? Math.max(0.01, Number(opts.retryScale)) : 1;
@@ -84,7 +85,7 @@ class OpenAIRealtimeClient {
   async connect() {
     const wsUrl = buildRealtimeWsUrl(this.realtimeUrl, this.model);
     this._inputRateState = new URL(wsUrl).origin === "wss://api.openai.com" ? { phase: 0 } : null;
-    const headers = { "OpenAI-Beta": "realtime=v1" };
+    const headers = this.stepAudio ? {} : { "OpenAI-Beta": "realtime=v1" };
     if (this.apiKey) headers.Authorization = `Bearer ${this.apiKey}`;
 
     let lastErr = null;
@@ -143,9 +144,9 @@ class OpenAIRealtimeClient {
             instructions,
             input_audio_format: "pcm16",
             output_audio_format: "pcm16",
-            turn_detection: { type: "server_vad", threshold: 0.5, prefix_padding_ms: 300, silence_duration_ms: 500 },
-            tools: toOpenAiFlatTools(),
-            tool_choice: "auto",
+            turn_detection: this.stepAudio ? { type: "server_vad" } : { type: "server_vad", threshold: 0.5, prefix_padding_ms: 300, silence_duration_ms: 500 },
+            tools: this.stepAudio ? FRONT_TOOLS : toOpenAiFlatTools(),
+            ...(this.stepAudio ? {} : { tool_choice: "auto" }),
           },
         });
       });
@@ -179,6 +180,7 @@ class OpenAIRealtimeClient {
     const t = String(ev.type || "");
     this.onEvent("log", { rec: { event: t } });
 
+    if (this.stepAudio && t === "session.created") return;
     if (t === "session.updated" || t === "session.created") {
       if (t === "session.updated" || (t === "session.created" && !this.ready)) {
         // session.updated 确认工具与模式已生效；部分兼容网关只回 session.created，短暂兜底就绪

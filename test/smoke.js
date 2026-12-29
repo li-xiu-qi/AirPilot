@@ -209,6 +209,9 @@ module.exports = async ({
     await wait(100);
     await capture("settings-general");
     const generalText = await js("document.getElementById('generalTab').innerText");
+    for (const id of ["overlayCaptureProtection", "recordTrajectories", "opaqueDrawCanvas"]) {
+      assert(await js(`document.getElementById(document.getElementById("${id}").getAttribute("aria-describedby"))?.innerText.trim().length > 0`), id + " 缺少可见说明");
+    }
     for (const w of forbidden) assert(!generalText.includes(w), "通用设置不得出现术语：" + w);
     assert(!generalText.includes("推荐") && !generalText.includes("（"), "通用设置不得带推荐或括号后缀");
     assert.equal(
