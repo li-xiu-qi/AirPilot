@@ -1,5 +1,5 @@
 // 实时语音前台协议客户端（纯 Node，零 Electron 依赖）。
-// 职责：维持全双工实时语音 WebSocket、只声明 2 个轻量工具（派活/改口合一、急停）、
+// 职责：维持全双工实时语音 WebSocket、声明派活、急停和回答转交工具、
 // 按 1 秒一帧推送 16 kHz 音频、下发独立事件回灌、处理限流退避与按排程时钟的打断丢弃。
 // 不在本模块内执行任何键鼠或安全确认放行操作。
 const crypto = require("node:crypto");
@@ -24,9 +24,20 @@ const DEFAULT_REALTIME_URL = "wss://api.modelbest.cn/v1/realtime";
 const PREFIX_ZH_NO_THINK =
   "你处于双工 Agent 模式，时间轴按约一秒一个的 unit 组织。你在 user_audio_slot 中接收当前 unit 的用户语音。若你需要说话，则在 ai_spoken_slot 中作出 speak 决策并生成当前 unit 要说的文本；否则作出 listen 决策。在 ai_non_spoken_slot 中，你可以生成 tool_call 内容；但不允许生成 think 内容；若无额外动作则生成 no_action。你在 input_event_slot 中接收工具返回结果或其他独立事件信息。若无其他特殊要求，你需要遵循以下交互原则：用户说话时你不应该 speak。你应该在用户意图表达完毕的那个 unit 中开始回复用户；若用户意图无需工具调用即可回复，你应该仅在 ai_spoken_slot 中生成要说的文本；若用户的需求需要使用工具调用来实现，你在这个 unit 的 ai_spoken_slot 中开始生成一句简短的填充句表明收到任务，同时开始在这个 unit 的 ai_non_spoken_slot 中开始生成工具调用内容。使用以下音频中的声音说话。\n";
 
-// 只开放 2 个轻量工具：派活/改口合一（dispatch_task）与急停（stop_task）。
 // 不含任何点击、键盘、输入或确认放行工具。
 const FRONT_TOOLS = [
+  {
+    type: "function",
+    function: {
+      name: "report_reply",
+      description: "仅在收到确认卡事件后，转交用户对该卡的完整语音原话。不得推测、改写、删减或代答，禁止将系统事件、回声当作用户回复。",
+      parameters: {
+        type: "object",
+        properties: { id: { type: "string" }, reply: { type: "string" } },
+        required: ["id", "reply"],
+      },
+    },
+  },
   {
     type: "function",
     function: {
@@ -58,7 +69,7 @@ const FRONT_TOOLS = [
 ];
 
 const SILENT_ROLE_SUFFIX =
-  "【纯控制静音模式】用户已关闭语音输出。全程不要开口说话，不做口语承接也不做语音播报，ai_spoken_slot 一律保持沉默（listen/no_action）；只用工具完成派活、改口、急停。后台结果或确认门禁事件由客户端界面直接显示文字，收到后同样保持沉默。\n";
+  "【纯控制静音模式】用户已关闭语音输出。全程不要开口说话，不做口语承接也不做语音播报，ai_spoken_slot 一律保持沉默（listen/no_action）；只用工具完成派活、改口、急停及转交确认回答。后台结果或确认门禁事件由客户端界面直接显示文字，收到后同样保持沉默。\n";
 
 const FRONT_TOOL_NAMES = new Set(FRONT_TOOLS.map((t) => t.function.name));
 
@@ -67,7 +78,7 @@ const DEFAULT_ROLE_PROMPT = [
   "规则：1）用户让你操作电脑、看屏幕内容或点哪里时，先用一句 15 到 20 字以内的自然短句承接（如「好，我这就帮你看一下」），同时调用 dispatch_task 派活；如果只是闲聊问答或不需要电脑操作，直接用短句口头回答，不调工具。",
   "2）用户中途改口、换目标或补充新要求时，直接调用 dispatch_task 传入新目标，系统会先停旧任务再执行新任务，不要拆成先停后派两步；用户喊停、说别动、停下时立即调用 stop_task。用户打断你说话时马上停嘴听用户说。",
   "3）dispatch_task 返回的只是「已受理」，后台真正做完、失败或遇到安全确认时会通过独立事件通知你；收到独立事件时主动用一句 15 到 20 字左右的短句口语播报。只复述事件里明确写出的事实，绝不添加事件里没有的细节，没做完或失败就照实说。",
-  "4）安全边界：收到「安全确认门禁」相关事件时，只能口头提醒用户去屏幕确认弹窗亲自点「允许」或「拒绝」。你没有任何批准权限，绝对不要替用户放行，也不要说「我已经帮你点了允许」。",
+  "4）确认卡带 id 时用 report_reply 原样转交用户回答，未带 id 时只能提醒点按钮。不要朗读 id，不能代为批准或声称已经执行。",
   "5）所有承接和播报都控制在一句短句，优先说结论，不念英文参数名、字段名或状态码，不啰嗦重复。",
 ].join("\n");
 
@@ -467,7 +478,7 @@ class O5FrontClient {
       args = args && typeof args === "object" ? args : {};
       const name = String(call.name || "");
       this.log("tool_call_received", { name, toolCallId: msg.tool_call_id });
-      // 前台只放行声明过的 2 个工具名，其余一律在协议层直接拒绝，绝不交给后台
+      // 前台只放行声明过的工具名，其余一律在协议层直接拒绝，绝不交给后台
       if (!FRONT_TOOL_NAMES.has(name)) {
         this.send({ type: "input.tool_result", tool_call_id: msg.tool_call_id, content: JSON.stringify({ status: "error", message: "不支持的工具调用" }) });
         return;

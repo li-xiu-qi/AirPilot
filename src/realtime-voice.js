@@ -1,5 +1,5 @@
 // 实时语音前台主进程管理器（不直接 require Electron，全部外部能力经 deps 注入，便于单测与隔离验证）。
-// 负责：纯 Node 子进程生命周期、渲染进程采音与播报路由、2 个轻量工具分发、
+// 负责：纯 Node 子进程生命周期、渲染进程采音与播报路由、前台工具分发、
 // 确认门禁提醒事件、真实结果回灌、限流或异常时回落原语音识别模式。
 const path = require("node:path");
 const { fork } = require("node:child_process");
@@ -153,8 +153,11 @@ class RealtimeVoiceManager {
         if (f.intent === "pause" || (f.intent === "resume" && this.voicePaused)) {
           this._resetBargeState();
           this.voicePaused = f.intent === "pause";
-          if (this.voicePaused) this.deps.pauseActions?.("voice_pause");
-          else this.deps.resumeActions?.("voice_resume");
+          if (this.voicePaused) {
+            this.deps.invalidateReply?.();
+            if (this.card) this.card.heard = false;
+            this.deps.pauseActions?.("voice_pause");
+          } else this.deps.resumeActions?.("voice_resume");
         }
         return;
       }
@@ -251,6 +254,7 @@ class RealtimeVoiceManager {
   }
 
   _cleanupSessionState() {
+    this.onConfirmClosed();
     this.active = false;
     this.ready = false;
     this._playbackEndAt = 0;
@@ -355,6 +359,10 @@ class RealtimeVoiceManager {
   onVadSpeechStart() {
     if (!this.active || this.stopping || this._speechEpisode) return false;
     this._speechEpisode = true;
+    if (this.card) {
+      this.deps.invalidateReply?.();
+      this.card.heard = !this.voicePaused && (!this._playbackEndAt || performance.now() > this._playbackEndAt + 200);
+    }
     this._speechToolSeen = false;
     clearTimeout(this._resumeTimer);
     this._resumeTimer = null;
@@ -392,6 +400,14 @@ class RealtimeVoiceManager {
     const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
     this._sendToChild({ cmd: "audio", buf: b });
 
+    if (this.card && !this._vadAvailable() && (!this._playbackEndAt || performance.now() > this._playbackEndAt + 200)) {
+      const card = this.card;
+      card.loud = isLoud(b) ? card.loud + 1 : 0;
+      if (card.loud === 2) {
+        this.deps.invalidateReply?.();
+        card.heard = !this.voicePaused;
+      }
+    }
     // VAD 可用时由 VAD 事件驱动打断；VAD 缺失/降级时回退原有能量检测
     if (this._vadAvailable()) {
       this._loudRun = 0;
@@ -429,9 +445,20 @@ class RealtimeVoiceManager {
 
   async _handleToolCall(name, args) {
     this.metrics.toolCalls.push(name);
+    if (name === "report_reply") {
+      const card = this.card;
+      if (!this.active || !this.ready || this.stopping || this.voicePaused || !card?.heard ||
+          args.id !== card.id || typeof args.reply !== "string" || !args.reply.trim()) {
+        return { status: "ignored", message: "当前没有可用的语音回复，请核对确认卡。" };
+      }
+      card.heard = false;
+      const handled = await this.deps.answerCard(card.id, args.reply.trim());
+      return handled ? { status: "received", message: "已处理回答，等待实际操作结果。" }
+        : { status: "ignored", message: "没有放行操作，请核对确认卡。" };
+    }
     if (name === "dispatch_task") {
       if (this.deps.hasPendingConfirm?.()) {
-        return { status: "ignored", message: "请先在电脑上处理当前确认提示，语音不能代为批准。" };
+        return { status: "ignored", message: this.card ? "请先核对当前确认卡，通过语音回答或按钮处理。" : "请先在电脑上处理当前确认提示，语音不能代为批准。" };
       }
       const task = typeof args.task === "string" ? args.task.trim() : "";
       if (task.length > 300) return { status: "ignored", message: "任务超过 300 字，请缩短后重新下达。未执行任何操作。" };
@@ -486,12 +513,26 @@ class RealtimeVoiceManager {
   }
 
   onConfirmClosed() {
+    if (this.card) {
+      this.card = null;
+      this.deps.invalidateReply?.();
+      this._sendToChild({ cmd: "confirm_card", id: null });
+    }
     this._clearConfirmTimers();
   }
 
-  // 确认弹窗出现时由 main 调用：停留超过 confirmNotifyDelayMs 仍未处理才口头提醒，绝不播报过期催促、不含放行能力
+  // 协作模式立即提问，其他档位只提醒使用按钮。
   onConfirmShown(view, confirmId) {
     if (!this.active || !this.ready) return false;
+    if (view?.voice && confirmId && this.deps.answerCard) {
+      if (this.card?.id === confirmId) return false;
+      this.card = { id: confirmId, heard: false, loud: 0 };
+      this._sendToChild({ cmd: "confirm_card", id: confirmId });
+      const prompt = this.voiceOut ? "请简短询问用户是否允许这次操作，并提示核对屏幕。" : "保持静音。";
+      this._sendStandalone("语音确认 id=" + confirmId + "，操作：" + String(view.label).slice(0, 42) +
+        "。尚未执行。" + prompt + "不要读出编号，仅转交用户接下来的原话，不得自行同意。", "confirm_gate");
+      return true;
+    }
     if (!this.voiceOut) {
       this.deps.setStatus("待你亲自确认", "操作未执行，请到屏幕确认框亲自点允许或拒绝");
       return true;

@@ -1,7 +1,7 @@
 // OpenAI Realtime API 兼容协议客户端（纯 Node，零 Electron 依赖）。
 // 适用于 OpenAI Realtime API、阿里云百炼 Qwen-Omni Realtime 及任意兼容 OpenAI Realtime 事件协议的本地/三方网关。
 // 与 o5-front.js 暴露完全一致的 5 个生命周期接口（connect / pushPcm16 / interruptPlayback / sendStandaloneEvent / close），
-// 严格沿用同一套 2 工具安全收敛边界（dispatch_task / stop_task），绝不暴露键鼠或确认放行工具。
+// 严格沿用同一套工具安全收敛边界（dispatch_task / stop_task），绝不暴露键鼠或确认放行工具。
 const { resample, playbackFrame } = require("./rt-pcm");
 const { RtWebSocket } = require("./rt-ws");
 const { FRONT_TOOLS, DEFAULT_ROLE_PROMPT, SILENT_ROLE_SUFFIX } = require("./o5-front");

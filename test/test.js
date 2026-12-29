@@ -4198,7 +4198,7 @@ test("rt-ws 本地握手、掩码双向帧、ping/pong 与 429 Retry-After 响�
   assert(rejectInfo.bodyText.includes("concurrency_limit"));
 });
 
-test("O5 前台初始化只声明 2 个工具，协议层拦截伪造放行工具，音频泵与独立事件确认正常", async (t) => {
+test("O5 前台初始化只声明 3 个工具，协议层拦截伪造放行工具，音频泵与独立事件确认正常", async (t) => {
   const srv = await startFakeRtServer(t);
   srv.onConn((conn) => {
     conn.handlers.push((msg, c) => {
@@ -4220,9 +4220,9 @@ test("O5 前台初始化只声明 2 个工具，协议层拦截伪造放行工�
   const init = srv.stats.inits[0].payload;
   assert.deepEqual(
     init.system.tools.map((x) => x.function.name).sort(),
-    ["dispatch_task", "stop_task"],
+    ["dispatch_task", "report_reply", "stop_task"],
   );
-  assert.equal(FRONT_TOOLS.length, 2);
+  assert.equal(FRONT_TOOLS.length, 3);
   assert.equal(init.config.auto_execute_tools, false);
   assert.equal(init.config.runtime, "fc_duplex");
   assert.equal(init.config.sample_rate, 16000);
@@ -5575,7 +5575,7 @@ test("OpenAI Realtime 兼容客户端（OpenAI / Qwen-Omni）：握手、2 工�
   assert(reqUrl.includes("model=qwen3.8-omni-flash-realtime"));
   assert.equal(reqAuth, "Bearer test-key");
   const su = received.find((m) => m.type === "session.update");
-  assert.deepEqual(su.session.tools.map((x) => x.name).sort(), ["dispatch_task", "stop_task"]);
+  assert.deepEqual(su.session.tools.map((x) => x.name).sort(), ["dispatch_task", "report_reply", "stop_task"]);
   assert(received.some((m) => m.type === "input_audio_buffer.append"));
   assert(received.some((m) => m.type === "response.cancel"));
   assert(received.some((m) => m.type === "conversation.item.create" && m.item?.call_id === "c_ok"));
@@ -5914,4 +5914,109 @@ test("未就绪或挂断时，语音子进程的迟到工具请求不能启动�
   mgr._onChildMessage(event);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(calls, 0);
+});
+
+test("协作模式仅对当前操作处理语音回答，按钮优先，其他档位不放行", async () => {
+  let approval = "low_risk", decision = "unknown", reply = "再想想";
+  const session = new DuplexSession({
+    getConfig: () => ({ approval }), transcribe: async () => reply,
+    judgeReply: async (op, text) => {
+      assert.equal(op.label, "发送");
+      assert.equal(text, reply);
+      return decision;
+    },
+  });
+  const token = new AbortController();
+  session.active = { token, instruction: "发送消息" };
+  const ask = () => session.confirmAction({ action: { action: "click" }, label: "发送" }, token);
+  const first = ask();
+  const id = session.pendingConfirm.id;
+  await session.handleUtterance(Buffer.alloc(4), null, id);
+  assert.equal(session.pendingConfirm.id, id);
+  reply = "发吧";
+  decision = "allow";
+  await session.handleUtterance(Buffer.alloc(4), null, id);
+  assert.equal(await first, true);
+  const second = ask();
+  const next = session.pendingConfirm.id;
+  assert.equal(await session.answerCard(id, reply), false);
+  const late = session.answerCard(next, reply);
+  session.resolveConfirm(next, false);
+  assert.equal(await late, false);
+  assert.equal(await second, false);
+  decision = "deny";
+  reply = "不发了";
+  const third = ask();
+  await session.answerCard(session.pendingConfirm.id, reply);
+  assert.equal(await third, false);
+  for (approval of ["session", "always"]) {
+    const manual = ask();
+    assert.equal(await session.answerCard(session.pendingConfirm.id, reply), false);
+    session.resolveConfirm(session.pendingConfirm.id, false);
+    assert.equal(await manual, false);
+  }
+});
+
+test("实时回答需要新起声、匹配的卡片和有效连接，不能重放", async () => {
+  const calls = [];
+  const m = new RealtimeVoiceManager({
+    answerCard: async (...args) => { calls.push(args); return true; },
+    sendRenderer() {}, hasPendingConfirm: () => true,
+  });
+  m.active = m.ready = true;
+  m._playbackEndAt = -1000;
+  m._sendToChild = () => {};
+  m.onConfirmShown({ voice: true, label: "点击" }, "a");
+  const answer = (id) => m._handleToolCall("report_reply", { id, reply: "可以发送" });
+  assert.equal((await answer("a")).status, "ignored");
+  m.onVadSpeechStart();
+  m.onVadSpeechEnd();
+  assert.equal((await answer("b")).status, "ignored");
+  assert.equal((await answer("a")).status, "received");
+  assert.equal((await answer("a")).status, "ignored");
+  m.onConfirmClosed();
+  assert.equal((await answer("a")).status, "ignored");
+  m._resetBargeState();
+  assert.deepEqual(calls, [["a", "可以发送"]]);
+});
+
+test("Live 仅将确认卡出现后的当前委派转录交作回答", async () => {
+  const { GPTLiveClient } = require("../src/gpt-live-front");
+  const calls = [];
+  const c = new GPTLiveClient({ onToolCall: async call => { calls.push(call); return { status: "received" }; } });
+  c.ready = true;
+  c.pushPcm16(Buffer.alloc(3200));
+  c.setConfirm("card");
+  c.receiveTranscript({ start_ms: 0, end_ms: 90, delta: "旧回复" });
+  c.receiveTranscript({ start_ms: 120, end_ms: 630, delta: "发吧" });
+  c.receiveDelegation({ delegation: { id: "d", target: "client" }, offset_ms: 640 });
+  await c.flush();
+  assert.deepEqual(calls, [{ name: "report_reply", arguments: { id: "card", reply: "发吧" } }]);
+  c.close();
+});
+
+test("协作模式在新起声时撤销上句慢转写和迟到的同意判断", async () => {
+  let finish;
+  const delayed = () => new Promise(resolve => { finish = resolve; });
+  const session = new DuplexSession({
+    getConfig: () => ({ approval: "low_risk", mode: "full_duplex" }),
+    transcribe: delayed, judgeReply: delayed,
+  });
+  const token = new AbortController();
+  session.active = { token, instruction: "发送消息" };
+  session.mic = true;
+  const done = session.confirmAction({ action: { action: "click" }, label: "发送" }, token);
+  const id = session.pendingConfirm.id;
+  const first = session.handleUtterance(Buffer.alloc(4), null, id);
+  session.onSpeechStart();
+  finish("发送");
+  assert.equal((await first).cancelled, true);
+  const late = session.answerCard(id, "发送");
+  session.onSpeechBargeIn();
+  finish("allow");
+  assert.equal(await late, false);
+  assert.equal(session.pendingConfirm.id, id);
+  session.resumeTask();
+  session.resolveConfirm(id, false);
+  assert.equal(await done, false);
 });

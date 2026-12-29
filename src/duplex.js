@@ -178,6 +178,7 @@ class DuplexSession {
       const pc = this.pendingConfirm;
       this.pendingConfirm = null;
       clearTimeout(pc.timer);
+      this.invalidateReply();
       this.deps.confirmHooks?.hide?.();
       pc.reject(cancelErr("确认已取消"));
     }
@@ -192,6 +193,8 @@ class DuplexSession {
   onSpeechStart() {
     const mc = this.modeCfg();
     if (!this.mic) return;
+    this.spokenCard = this.pendingConfirm?.id || null;
+    this.interruptReply();
     this.utteranceTarget = this.deps.identifyTarget?.() || null;
     if (this.hold) {
       this.setStatus("松开发送 · 移出取消", "当前窗口");
@@ -219,6 +222,7 @@ class DuplexSession {
 
   onSpeechBargeIn(ev = {}) {
     if (!this.mic || this.hold) return false;
+    this.interruptReply();
     return this.pauseTask(ev.source || "vad_barge_in", { stopPlayback: true });
   }
 
@@ -256,7 +260,7 @@ class DuplexSession {
       return;
     }
     const target = this.utteranceTarget || this.deps.identifyTarget?.() || null;
-    this.handleUtterance(pcm, target);
+    this.handleUtterance(pcm, target, this.spokenCard);
   }
 
   releaseHold() {
@@ -272,7 +276,7 @@ class DuplexSession {
     this.listenEpoch++;
     this.voice.reset();
     this.setStatus("已关麦，正在转写…", "");
-    this.handleUtterance(pcm, this.utteranceTarget || this.deps.identifyTarget?.());
+    this.handleUtterance(pcm, this.utteranceTarget || this.deps.identifyTarget?.(), this.spokenCard);
     return pcm;
   }
 
@@ -292,7 +296,6 @@ class DuplexSession {
       this.deps.stopPlayback?.();
       this.interruptedContext = null;
       this.cancelTask("voice_cancel");
-      this.deps.confirmHooks?.hide?.();
       this.setStatus("已取消任务", this.mic ? "持续监听" : "已停止");
       return true;
     }
@@ -332,7 +335,41 @@ class DuplexSession {
     };
   }
 
-  async handleUtterance(pcm, target) {
+  interruptReply() {
+    if (!this.pendingConfirm?.view.voice) return;
+    this.asrSeq++;
+    this.asrCtrl?.abort();
+    this.invalidateReply();
+  }
+
+  invalidateReply() {
+    this.replyController?.abort();
+    this.replyController = null;
+  }
+
+  async answerCard(id, text) {
+    const pc = this.pendingConfirm;
+    if (!pc?.view.voice || pc.id !== id || !text || text.length > 160 || !this.deps.judgeReply) return false;
+    this.invalidateReply();
+    const ac = new AbortController();
+    this.replyController = ac;
+    let decision;
+    try {
+      decision = await this.deps.judgeReply(pc.operation, text, ac.signal);
+    } catch {
+      decision = "unknown";
+    }
+    if (ac.signal.aborted || this.pendingConfirm !== pc || performance.now() >= pc.deadline ||
+        pc.token?.signal.aborted || pc.signal?.aborted || !this.active || pc.token !== this.active.token ||
+        this.deps.getConfig().approval !== "low_risk") return false;
+    if (decision !== "allow" && decision !== "deny") {
+      this.setStatus("未确认", "请明确回答或使用按钮");
+      return false;
+    }
+    return this.resolveConfirm(id, decision === "allow");
+  }
+
+  async handleUtterance(pcm, target, card = this.pendingConfirm?.id) {
     const cfg = this.deps.getConfig();
     // 让上一次未完成的转写失效，避免先说慢回的字覆盖后说的新指令
     this.asrCtrl?.abort();
@@ -356,6 +393,11 @@ class DuplexSession {
         return { ok: false, reason: "空转写" };
       }
       if (this.handleControlText(text, target)) return { ok: true, control: true };
+      if (card && cfg.approval === "low_risk") {
+        const ok = await this.answerCard(card, text);
+        if (seq === this.asrSeq && (ok || this.pendingConfirm?.id === card) && this.pauseGate.isPaused()) this.resumeTask("voice_reply");
+        return { ok, control: true };
+      }
       if (this.pauseGate.isPaused() && this.active && ACK_ONLY_RE.test(text)) {
         this.resumeTask("ack_resume");
         return { ok: true, resumed: true };
@@ -487,17 +529,20 @@ class DuplexSession {
             y: action.y,
           };
       view.id = id;
+      view.voice = this.deps.getConfig().approval === "low_risk" && !!this.deps.judgeReply;
       const onAbort = () => {
         if (this.pendingConfirm?.id !== id) return;
         this.pendingConfirm = null;
         clearTimeout(pc.timer);
         signal?.removeEventListener("abort", onAbort);
+        this.invalidateReply();
         this.deps.confirmHooks?.hide?.();
         pc.reject(cancelErr("确认已取消", "ABORTED"));
         this.emit();
       };
       const pc = {
         id,
+        operation: { action: action.action, key: action.key, label: String(label || "").slice(0, 100) },
         view,
         token: this.active?.token || t || null,
         signal,
@@ -509,6 +554,7 @@ class DuplexSession {
           if (this.pendingConfirm?.id !== id) return;
           this.pendingConfirm = null;
           signal?.removeEventListener("abort", onAbort);
+          this.invalidateReply();
           this.deps.confirmHooks?.hide?.();
           this.setStatus("确认超时", this.mic ? "仍在监听" : "确认超时，已停止");
           pc.reject(cancelErr("确认超时，已停止", "CONFIRM_TIMEOUT"));
@@ -526,6 +572,7 @@ class DuplexSession {
     const pc = this.pendingConfirm;
     this.pendingConfirm = null;
     clearTimeout(pc.timer);
+    this.invalidateReply();
     this.deps.confirmHooks?.hide?.();
     pc.reject(cancelErr("确认已取消"));
   }
@@ -535,6 +582,7 @@ class DuplexSession {
     if (!pc || pc.id !== id) return false;
     this.pendingConfirm = null;
     clearTimeout(pc.timer);
+    this.invalidateReply();
     this.deps.confirmHooks?.hide?.();
     // 任务已过期或已切新任务时，拒绝旧允许（迟点 allow 绝不落地）
     const taskAlive = !!pc.token && !pc.token.signal.aborted && (!this.active || this.active.token === pc.token);

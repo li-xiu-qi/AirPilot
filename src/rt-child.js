@@ -100,6 +100,8 @@ async function handleMessage(msg) {
     } else if (msg.cmd === "interrupt") {
       const r = client.interruptPlayback(msg.reason || "barge_in", msg.droppedSec);
       sendToParent({ type: "interrupt_done", reqId: msg.reqId, droppedSec: r.droppedSec });
+    } else if (msg.cmd === "confirm_card") {
+      client.setConfirm?.(msg.id);
     } else if (msg.cmd === "standalone") {
       const r = await client.sendStandaloneEvent(msg.content, msg.tag || "");
       if (msg.reqId) sendToParent({ type: "standalone_result", reqId: msg.reqId, result: r });

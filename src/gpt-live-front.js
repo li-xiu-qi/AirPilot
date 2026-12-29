@@ -10,7 +10,7 @@ const { resample, playbackFrame } = require("./rt-pcm");
 const LIVE_INSTRUCTIONS = [
   "你是 AirPilot 的语音前台，用简短中文对话。只有明确的电脑操作、看屏、改口和任务控制请求才委派给客户端。",
   "根据语义理解请求，愿望、问句和指代也可表达操作意图。需要看屏才能判断时委派；闲聊、纯解释或引用的操作示例不派发。用户打断时立即停嘴。",
-  "可简短承接，但收到后台核验结果之前不能声称完成。需要确认时只提醒用户在电脑上亲自处理，不能代为批准。",
+  "可简短承接，但收到后台核验结果之前不能声称完成。收到语音确认请求后，请用户核对操作，并将用户随后的完整回答委派给客户端，不得代为批准。",
 ].join("\n");
 
 class GPTLiveClient {
@@ -25,6 +25,7 @@ class GPTLiveClient {
     this.closed = false;
     this.seq = 0;
     this.input = { phase: 0 };
+    this.audioMs = 0;
     this.ids = new Set();
     this.lastOffset = -1;
     this.consumed = -1;
@@ -162,6 +163,11 @@ class GPTLiveClient {
       this.onEvent("voice_control", { intent });
       if (id) this.report(id, "已将控制请求交给客户端。", true);
     } else if (matched && !intent && text && turn.text.length <= 300) {
+      if (this.card) {
+        if (turn.start < this.card.start) return this.report(id, "请重新回答当前确认。");
+        const result = await this.onToolCall({ name: "report_reply", arguments: { id: this.card.id, reply: text } });
+        return this.report(id, result?.message || "尚未确认。", result?.status === "received");
+      }
       // 不截断超长转录，避免丢失尾部约束。
       const previous = this.taskId;
       this.taskId = id;
@@ -182,6 +188,7 @@ class GPTLiveClient {
 
   pushPcm16(buf) {
     if (this.ready && buf?.length && !(buf.length % 2)) {
+      this.audioMs += buf.length / 32;
       this.send("session.input_audio.append", { audio: resample(buf, this.input).toString("base64") });
     }
   }
@@ -189,6 +196,13 @@ class GPTLiveClient {
   interruptPlayback(reason = "barge_in", droppedSec = 0) {
     // 本地播放器清空队列，Live 持续监听插话，后台任务只经 stop_task 停止。
     return { reason, droppedSec: Number(droppedSec) || 0 };
+  }
+
+  setConfirm(id) {
+    this.card = id ? { id, start: this.audioMs } : null;
+    this.consumed = Math.max(this.consumed, this.audioMs);
+    this.turn = this.pending = null;
+    clearTimeout(this.timer);
   }
 
   async sendStandaloneEvent(content, tag = "") {

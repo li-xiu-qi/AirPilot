@@ -752,7 +752,7 @@ window.air.on((s) => {
   $("permit").hidden = !s.confirm || settingsOpen;
   if (s.confirm) {
     $("action").textContent = s.confirm.label;
-    const cap = s.confirm.caption || "";
+    const cap = s.confirm.voice && (s.mic || s.rtCapture) ? "可说「确认执行」或「拒绝」，也可点按钮" : s.confirm.caption || "";
     $("caption").textContent = cap;
     $("caption").hidden = !cap;
     $("preview").textContent = s.confirm.text || "";
