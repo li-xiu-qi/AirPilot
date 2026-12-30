@@ -86,6 +86,10 @@ module.exports = async ({
       if (passwordField && (a.action === "write" || ["backspace", "delete", "ctrl+x", "ctrl+v"].includes(a.key)))
         throw Error("密码框禁止输入");
       ops.push({ ...a });
+      if (a.action === "click" && ops.filter(op => op.action === "click").length === 1) {
+        // The first confirmed click opens a new view. Later clicks exercise the unchanged screen.
+        signalImage(require("electron").nativeImage.createFromBitmap(Buffer.alloc(96 * 64 * 4, 255), { width: 96, height: 64 }));
+      }
     },
     field: async () => {
       if (passwordField) throw Error("当前焦点是密码框");
@@ -116,7 +120,12 @@ module.exports = async ({
       if (req.url === "/v1/chat/completions") {
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
         chatCalls.push(body);
-        const out = { ...(responder ? responder(body, ++scenarioCalls) : { action: "done" }) };
+        if (body.messages?.[0]?.content === require("../src/task-review").prompt) {
+          return res.end(JSON.stringify({ choices: [{ finish_reason: "stop", message: {
+            content: JSON.stringify({ status: "completed", evidence: "模拟目标已显示" }),
+          } }] }));
+        }
+        const out = { ...(responder ? responder(body, ++scenarioCalls) : { action: "done", status: "completed" }) };
         const delayMs = out.__delayMs || 0;
         delete out.__delayMs;
         const payload = {
@@ -200,7 +209,7 @@ module.exports = async ({
 
     mark("1/2 status、鉴权与 config 通过");
     // 3. run：走真实输入框回车 -> preload IPC -> 主进程 command -> 引擎 -> 确认卡显示
-    setResponder((body, n) => (n === 1 ? { action: "click", x: 300, y: 400 } : { action: "done" }));
+    setResponder((body, n) => (n === 1 ? { action: "click", x: 300, y: 400 } : { action: "done", status: "completed" }));
     const r1 = await cli("run", "点击确定按钮");
     assert.equal(r1.code, 0, r1.stderr);
     const taskId1 = r1.json.taskId;
@@ -265,7 +274,7 @@ module.exports = async ({
 
     mark("4 deny 通过");
     // 5. heard：显示识别字幕并走真实命令路径（不往输入框写文字）
-    setResponder(() => ({ action: "done" }));
+    setResponder(() => ({ action: "done", status: "completed" }));
     await cli("config", "--approval", "low_risk");
     const hd = await cli("heard", "把页面往下滚动一点");
     assert.equal(hd.code, 0, hd.stderr);
@@ -339,7 +348,7 @@ module.exports = async ({
     // 7. 密码框保护在 CLI 驱动下依然生效：确认后仍 0 字符写入
     passwordField = true;
     await cli("config", "--approval", "always");
-    setResponder((body, n) => (n === 1 ? { action: "write", text: "mySecretPwd" } : { action: "done" }));
+    setResponder((body, n) => (n === 1 ? { action: "write", text: "mySecretPwd" } : { action: "done", status: "completed" }));
     const rp = await cli("run", "输入密码内容");
     assert.equal(rp.code, 0);
     await poll(() => js("document.getElementById('permit').checkVisibility()"), "输入确认卡出现");
@@ -365,7 +374,7 @@ module.exports = async ({
 
     mark("8 mic 通过");
     // 9. run --wait 一步等到结果（本地单步滚动规则不依赖模型）
-    setResponder(() => ({ action: "done" }));
+    setResponder(() => ({ action: "done", status: "completed" }));
     const rw = await cli("run", "往下滚动", "--wait", "--timeout", "15000");
     assert.equal(rw.code, 0, rw.stderr);
     assert.equal(rw.json.timedOut, false);

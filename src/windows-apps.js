@@ -129,7 +129,7 @@ function browserUrl(name, value) {
 async function openWindowsApp(name, options = {}) {
   const { run = spawn, url } = options;
   const { file, args } = resolveApp(name, options);
-  if (url !== undefined) args.push(browserUrl(name, url));
+  if (url !== undefined) args.push("--new-window", browserUrl(name, url));
   try {
     const child = run(file, args, {
       detached: true,
@@ -140,7 +140,7 @@ async function openWindowsApp(name, options = {}) {
     child.unref();
   } catch {
     // A spawn error can contain the user's full installation path.
-    throw Error("Could not open " + app.label + ".");
+    throw Error("Could not open " + apps[name].label + ".");
   }
 }
 

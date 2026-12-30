@@ -12,10 +12,17 @@ const {
   KEYS,
 } = require("../src/core");
 
-function mockFetch(t, handler) {
+const reviewPrompt = require("../src/task-review").prompt;
+const pendingReview = () => ({ status: "unverified", evidence: "尚无完成证据" });
+function mockFetch(t, handler, review = () => ({ status: "completed", evidence: "模拟目标已显示" })) {
   const old = global.fetch,
     seen = [];
   global.fetch = async (url, init) => {
+    if (typeof init?.body === "string" && init.body.startsWith("{")) {
+      const body = JSON.parse(init.body);
+      if (body.messages?.[0]?.content === reviewPrompt)
+        return okJson(textResp(JSON.stringify(await review(body))));
+    }
     seen.push({ url, init });
     return handler(url, init);
   };
@@ -486,13 +493,14 @@ test("plan 拒绝不完整或非预期的模型响应", async (t) => {
   );
 });
 
-test("启动微信和助手只匹配明确指令", () => {
-  const { launchName } = require("../src/actions");
-  assert.equal(launchName("帮我打开微信。"), "wechat");
-  assert.equal(launchName("打开微信，打开我们的文件助手"), "filehelper");
-  assert.equal(launchName("帮我打开微信，打开文件传输助手。"), "filehelper");
-  for (const t of ["打开微信开发者工具", "打开卸载微信", "打开微信发送消息"])
-    assert.equal(launchName(t), undefined);
+test("非 Windows 只允许模型选择受支持的应用 ID", async () => {
+  const { createAppTools } = require("../src/app-tools");
+  for (const platform of ["linux", "darwin"]) {
+    const tools = createAppTools({}, { platform });
+    const choice = await tools.plan("带我去谷歌浏览器", async () => '{"action":"launch_app","app":"chrome"}');
+    assert.equal(choice.app, "chrome");
+    await assert.rejects(tools.plan("测试", async () => '{"action":"launch_app","app":"shell"}'));
+  }
 });
 test("开始菜单过滤", () => {
   const { eligible } = require("../src/start-menu");
@@ -777,7 +785,7 @@ test("引擎 react 多步闭环：按钮顺序依赖由画面与历史推进，�
     call++;
     if (call === 1) return okJson(textResp('{"action":"click","x":200,"y":300}'));
     if (call === 2) return okJson(textResp('{"action":"write","text":"周五评审"}'));
-    return okJson(textResp('{"action":"done"}'));
+    return okJson(textResp('{"action":"done","status":"completed"}'));
   });
   const cfg = models.normalizeSettings({ mode: "full_duplex", strategy: "react", approval: "low_risk", stepDelayMs: 0, roles: { policy: "local-vision" } });
   cfg.profiles["local-vision"] = { ...cfg.profiles["local-vision"], model: "mock-vl", protocol: "json" };
@@ -785,7 +793,7 @@ test("引擎 react 多步闭环：按钮顺序依赖由画面与历史推进，�
   const r = await engine.runTask({ instruction: "在备注框输入周五评审", target: { h: 1, label: "MockWin" } });
   assert.equal(r.ok, true, r.reason);
   assert.equal(r.stats.modelDone, true);
-  assert.equal(r.stats.modelCalls, 3);
+  assert.equal(r.stats.modelCalls, 4);
   assert.equal(world.textInput, "周五评审");
   assert(r.stats.modelsUsed.includes("mock-vl"));
 
@@ -808,7 +816,7 @@ test("引擎 react roleBindings 实际换模", async (t) => {
   const seenUrls = [];
   mockFetch(t, (url) => {
     seenUrls.push(url);
-    return okJson(textResp('{"action":"done"}'));
+    return okJson(textResp('{"action":"done","status":"completed"}'));
   });
   const cfg = models.normalizeSettings({
     strategy: "react",
@@ -913,7 +921,7 @@ test("全双工：推理中、确认中、多步执行中插话旧动作 0 新�
   assert.equal(session.resolveConfirm(okConfirmId, true), true);
   assert.equal(session.resolveConfirm(okConfirmId, true), false); // 重复点击只生效一次
   await waitFor(() => io.world.version === 2 && pending.length === 4);
-  pending[3].respond(textResp('{"action":"done"}'));
+  pending[3].respond(textResp('{"action":"done","status":"completed"}'));
   await waitFor(() => !session.active);
   assert.equal(io.world.version, 2); // 只有新指令的 1 次点击落地
 
@@ -939,7 +947,7 @@ test("全双工：推理中、确认中、多步执行中插话旧动作 0 新�
   const userTxt = dReqs[3].body.messages[1].content[0].text;
   assert(userTxt.includes("打断说明"), userTxt.slice(0, 200));
   assert(userTxt.includes("111"), userTxt.slice(0, 200)); // 已执行动作 {"x":111} 合并进语境
-  for (const r of dReqs.slice(1)) r.resolve(textResp('{"action":"done"}'));
+  for (const r of dReqs.slice(1)) r.resolve(textResp('{"action":"done","status":"completed"}'));
   const [resSlow] = await Promise.all([slowPromise, t1Promise, t2Promise, t3Promise]);
   assert.equal(resSlow.cancelled, true);
   session.stopMic();
@@ -1115,7 +1123,7 @@ test("短批白名单与连续前缀规划：不跳过中间非白名单动作",
   assert.equal(p2.batch[0].action, "write");
 });
 
-function makeBatchHarness(t, { replies, world = { version: 1, focused: true }, approval = "low_risk", maxSteps = 12, maxBatchActions, gateToken, confirm, onExecute } = {}) {
+function makeBatchHarness(t, { replies, review, world = { version: 1, focused: true }, approval = "low_risk", maxSteps = 12, maxBatchActions, gateToken, confirm, onExecute } = {}) {
   const io = makeFakeIO(world, { h: 1, label: "BatchMockWin" });
   const executed = [];
   const attempts = [];
@@ -1132,7 +1140,7 @@ function makeBatchHarness(t, { replies, world = { version: 1, focused: true }, a
     bodies.push(JSON.parse(init.body));
     const next = replies.length > 1 ? replies.shift() : replies[0];
     return okJson(textResp(typeof next === "string" ? next : JSON.stringify(next)));
-  });
+  }, review);
   const cfgObj = { mode: "voice_vision", strategy: "react", approval, maxSteps, maxFormatRetries: 0, stepDelayMs: 0, profiles: { v1: { kind: "vision", url: "http://127.0.0.1:8080/v1", model: "m", protocol: "json" } }, roles: { policy: "v1" } };
   if (maxBatchActions !== undefined) cfgObj.maxBatchActions = maxBatchActions;
   const cfg = models.normalizeSettings(cfgObj);
@@ -1155,7 +1163,7 @@ test("短批默认 1 只执行首步且 multi_action_trimmed 与 maxBatchActions
       { action: "scroll", direction: "right" },
     ],
   };
-  const h1 = makeBatchHarness(t, { replies: [proposal, { action: "done" }] });
+  const h1 = makeBatchHarness(t, { replies: [proposal, { action: "done", status: "completed" }] });
   const r1 = await h1.run();
   assert.equal(r1.ok, true, r1.reason);
   assert.deepEqual(h1.executed.map((a) => a.action), ["move"]);
@@ -1167,7 +1175,7 @@ test("短批默认 1 只执行首步且 multi_action_trimmed 与 maxBatchActions
   assert.equal(h1.bodies.length, 2);
 
   // 显式调到 5：一次成批执行前 3 个连续低风险动作，第二轮 done 收尾
-  const h5 = makeBatchHarness(t, { replies: [proposal, { action: "done" }], maxBatchActions: 5 });
+  const h5 = makeBatchHarness(t, { replies: [proposal, { action: "done", status: "completed" }], maxBatchActions: 5 });
   const r5 = await h5.run();
   assert.equal(r5.ok, true, r5.reason);
   assert.deepEqual(h5.executed.map((a) => a.action), ["move", "click", "scroll"]);
@@ -1185,7 +1193,7 @@ test("maxSteps 预算不被短批放大且只截取连续低风险前缀", async
       { action: "move", x: 400, y: 400 },
     ],
   };
-  const h = makeBatchHarness(t, { replies: [proposal], maxSteps: 2, maxBatchActions: 5 });
+  const h = makeBatchHarness(t, { replies: [proposal], review: pendingReview, maxSteps: 2, maxBatchActions: 5 });
   const r = await h.run();
   assert.equal(r.ok, false);
   assert.equal(h.executed.length, 2, "maxSteps=2 时即使批上限为 5 也只能执行 2 个动作");
@@ -1196,7 +1204,7 @@ test("maxSteps 预算不被短批放大且只截取连续低风险前缀", async
     replies: [
       { steps: [{ action: "move", x: 100, y: 100 }, { action: "write", text: "备注" }, { action: "move", x: 300, y: 300 }] },
       { action: "write", text: "备注" },
-      { action: "done" },
+      { action: "done", status: "completed" },
     ],
     maxBatchActions: 5,
     approval: "low_risk",
@@ -1216,7 +1224,7 @@ test("高危与需确认动作不进入无人确认的自动短批，危险提�
     replies: [
       { steps: [{ action: "click", x: 100, y: 100 }, { action: "click", x: 500, y: 500 }] },
       { steps: [{ action: "click", x: 500, y: 500 }] },
-      { action: "done" },
+      { action: "done", status: "completed" },
     ],
     maxBatchActions: 5,
     confirm: async () => { confirmCount++; return true; },
@@ -1241,7 +1249,7 @@ test("高危与需确认动作不进入无人确认的自动短批，危险提�
     replies: [
       { steps: [{ action: "move", x: 100, y: 100 }, { action: "keypress", key: "enter" }] },
       { action: "keypress", key: "enter" },
-      { action: "done" },
+      { action: "done", status: "completed" },
     ],
     maxBatchActions: 5,
     approval: "low_risk",
@@ -1258,7 +1266,7 @@ test("高危与需确认动作不进入无人确认的自动短批，危险提�
       { steps: [{ action: "move", x: 100, y: 100 }, { action: "double_click", x: 200, y: 200 }, { action: "move", x: 300, y: 300 }] },
       { steps: [{ action: "double_click", x: 200, y: 200 }] },
       { steps: [{ action: "double_click", x: 200, y: 200 }] },
-      { action: "done" },
+      { action: "done", status: "completed" },
     ],
     maxBatchActions: 5,
     approval: "always",
@@ -1310,7 +1318,7 @@ test("多动作批中途异常：立即中断剩余批并把原因与最新画�
   const h = makeBatchHarness(t, {
     replies: [
       { steps: [{ action: "click", x: 100, y: 100 }, { action: "click", x: 200, y: 200 }, { action: "click", x: 300, y: 300 }] },
-      { action: "done" },
+      { action: "done", status: "completed" },
     ],
     maxBatchActions: 5,
     onExecute: async (a, idx) => {
@@ -1343,7 +1351,7 @@ test("确认策略分级：move/scroll 三档免确认，double_click/drag 与 s
         { action: "scroll", direction: "left" },
         { action: "double_click", x: 20, y: 20 },
         { action: "drag", path: [{ x: 10, y: 10 }, { x: 50, y: 50 }] },
-        { action: "done" },
+        { action: "done", status: "completed" },
       ],
       confirm: async ({ action }) => { seen.push(action.action); return true; },
     });
@@ -1369,7 +1377,7 @@ test("回车/删除/右键走确认分级，密码框防写入/删除保留，�
       replies: [
         { action: "right_click", x: 100, y: 100 },
         { action: "click", button: "right", x: 120, y: 120 },
-        { action: "done" },
+        { action: "done", status: "completed" },
       ],
       confirm: async ({ action }) => { seen.push(action.action); return true; },
     });
@@ -1401,7 +1409,7 @@ test("回车/删除/右键走确认分级，密码框防写入/删除保留，�
   const hEnter = makeBatchHarness(t, {
     world: pwWorld,
     approval: "low_risk",
-    replies: [{ action: "keypress", key: "enter" }, { action: "done" }],
+    replies: [{ action: "keypress", key: "enter" }, { action: "done", status: "completed" }],
     confirm: async () => true,
   });
   const re = await hEnter.run();
@@ -1412,7 +1420,7 @@ test("回车/删除/右键走确认分级，密码框防写入/删除保留，�
   const seenKeys = [];
   const hAlways = makeBatchHarness(t, {
     approval: "always",
-    replies: [{ action: "press", key: "enter" }, { action: "press", key: "delete" }, { action: "done" }],
+    replies: [{ action: "press", key: "enter" }, { action: "press", key: "delete" }, { action: "done", status: "completed" }],
     confirm: async ({ action }) => { seenKeys.push(action.key); return action.key !== "delete"; },
   });
   const ra = await hAlways.run();
@@ -1691,7 +1699,7 @@ test("unchanged 对点击局部变化与整窗变化敏感，对静止画面判�
   assert.equal(unchanged(baseImg, farClear, { action: "click", x: 500, y: 500 }), false, "局部裁剪外的消除特效也应通过整窗比对识别为已响应");
 });
 
-function makeEngineWithCfg(t, { cfgExtra = {}, io, responder, confirm }) {
+function makeEngineWithCfg(t, { cfgExtra = {}, io, responder, confirm, review }) {
   const cfg = models.normalizeSettings({
     strategy: "react",
     approval: "low_risk",
@@ -1706,7 +1714,7 @@ function makeEngineWithCfg(t, { cfgExtra = {}, io, responder, confirm }) {
     const out = responder(JSON.parse(init.body));
     if (out instanceof Error) throw out;
     return okJson(textResp(typeof out === "string" ? out : JSON.stringify(out)));
-  });
+  }, review);
   return createEngine({ io, getConfig: () => cfg, hooks: { confirm: confirm || (async () => true) } });
 }
 
@@ -1725,7 +1733,7 @@ test("动态网页倒计时/动画不再急停普通点击：执行前画面变�
   const eng = makeEngineWithCfg(t, {
     cfgExtra: { approval: "low_risk" },
     io,
-    responder: () => (++step <= 4 ? { action: "click", x: 200 + step * 50, y: 300 } : { action: "done" }),
+    responder: () => (++step <= 4 ? { action: "click", x: 200 + step * 50, y: 300 } : { action: "done", status: "completed" }),
   });
   const r = await eng.runTask({ instruction: "连续翻牌消除", target: { h: 1, label: "Game" } });
   assert.equal(r.ok, true, r.reason);
@@ -1740,7 +1748,7 @@ test("动态网页倒计时/动画不再急停普通点击：执行前画面变�
     cfgExtra: { approval: "always" },
     io,
     confirm: async () => { confirmCount++; return true; },
-    responder: () => (++step <= 3 ? { action: "click", x: 300, y: 300 } : { action: "done" }),
+    responder: () => (++step <= 3 ? { action: "click", x: 300, y: 300 } : { action: "done", status: "completed" }),
   });
   const r2 = await engAlways.runTask({ instruction: "点三格", target: { h: 1, label: "Game" } });
   assert.equal(r2.ok, true, r2.reason);
@@ -1753,7 +1761,7 @@ test("动态网页倒计时/动画不再急停普通点击：执行前画面变�
     cfgExtra: { approval: "session" },
     io,
     confirm: async () => { confirmCount++; return true; },
-    responder: () => (++step <= 5 ? { action: "click", x: 300, y: 300 } : { action: "done" }),
+    responder: () => (++step <= 5 ? { action: "click", x: 300, y: 300 } : { action: "done", status: "completed" }),
   });
   const r3 = await engSession.runTask({ instruction: "连续配对", target: { h: 1, label: "Game" } });
   assert.equal(r3.ok, true, r3.reason);
@@ -1784,7 +1792,7 @@ test("maxSteps 默认 60、支持 0 不限步数、上限 200；sessionDragOnce 
       if (step === 1) return { action: "press", key: "left" };
       if (step <= 4) return { action: "drag", path: [[100 + step * 10, 200], [200 + step * 10, 300]] };
       if (step === 5) return { action: "press", key: "right" };
-      return { action: "done" };
+      return { action: "done", status: "completed" };
     },
   });
   const rDef = await engDef.runTask({ instruction: "拖拽整理并移动方向键", target: { h: 1, label: "Sandbox" } });
@@ -1809,7 +1817,7 @@ test("maxSteps 默认 60、支持 0 不限步数、上限 200；sessionDragOnce 
       if (step <= 5) return { action: "drag", path: [[100 + step * 10, 200], [200 + step * 10, 300]] };
       if (step === 6) return { action: "drag", path: [[500, 500], [500, 900]] };
       if (step === 7) return { action: "press", key: "up" };
-      return { action: "done" };
+      return { action: "done", status: "completed" };
     },
   });
   const rDemo = await engDemo.runTask({ instruction: "沙盒内拖拽整理", target: { h: 1, label: "Sandbox" } });
@@ -1877,7 +1885,7 @@ test("窗口切走返回「窗口切走了，继续吗？」；短暂焦点抖�
   };
   const eng2 = makeEngineWithCfg(t, {
     io: io2,
-    responder: () => ({ action: "done" }),
+    responder: () => ({ action: "done", status: "completed" }),
   });
   const r2 = await eng2.runTask({ instruction: "看一眼页面", target: { h: 1, label: "Game" } });
   assert.equal(r2.ok, true, r2.reason);
@@ -1889,6 +1897,7 @@ test("已达步数上限与模型/接口异常分别给出对应人话提示", a
     cfgExtra: { maxSteps: 2 },
     io: makeFakeIO(world),
     responder: () => ({ action: "click", x: 200, y: 300 }),
+    review: pendingReview,
   });
   const rMax = await engMax.runTask({ instruction: "一直点", target: { h: 1, label: "Game" } });
   assert.equal(rMax.ok, false);
@@ -1978,6 +1987,7 @@ test("DuplexSession 任务结束状态使用短分类胶囊与人话原因，窗
     cfgExtra: { maxSteps: 1 },
     io,
     responder: () => ({ action: "click", x: 200, y: 300 }),
+    review: pendingReview,
   });
   let switched = null;
   const session = new DuplexSession({
@@ -2278,7 +2288,7 @@ test("引擎 draw/clear_draw 三档确认策略全免确认、自验 changed=tru
     mockFetch(t, () => {
       call++;
       if (call === 1) return okJson(textResp('{"action":"draw","shape":"flower","x":500,"y":470,"color":"粉色"}'));
-      return okJson(textResp('{"action":"done"}'));
+      return okJson(textResp('{"action":"done","status":"completed"}'));
     });
     const cfg = models.normalizeSettings({
       strategy: "react", approval, maxSteps: 4, stepDelayMs: 0, roles: { policy: "v1" },
@@ -2304,7 +2314,7 @@ test("引擎 draw/clear_draw 三档确认策略全免确认、自验 changed=tru
   const cleared = [];
   io2.executeAction = async (_t, a) => { cleared.push(a.action); };
   let c2 = 0;
-  mockFetch(t, () => (++c2 === 1 ? okJson(textResp('{"action":"clear_draw"}')) : okJson(textResp('{"action":"done"}'))));
+  mockFetch(t, () => (++c2 === 1 ? okJson(textResp('{"action":"clear_draw"}')) : okJson(textResp('{"action":"done","status":"completed"}'))));
   const cfg2 = models.normalizeSettings({
     strategy: "react", approval: "always", stepDelayMs: 0, roles: { policy: "v1" },
     profiles: { v1: { kind: "vision", url: "http://127.0.0.1:8080/v1", model: "mock-draw" } },
@@ -2521,7 +2531,7 @@ test("引擎 draw_batch 三档免确认、一次落地整批积木、tokenUsage 
       call++;
       const body = call === 1
         ? { ...textResp('{"action":"draw_batch","items":[{"shape":"circle","x":500,"y":400,"r":90,"fill":"#ffd54f"},{"shape":"pen","points":[[500,490],[490,650],[500,800]],"color":"green","width":8}]}'), usage: { prompt_tokens: 1200, completion_tokens: 300, total_tokens: 1500 } }
-        : { ...textResp('{"action":"done"}'), usage: { prompt_tokens: 1500, completion_tokens: 20, total_tokens: 1520 } };
+        : { ...textResp('{"action":"done","status":"completed"}'), usage: { prompt_tokens: 1500, completion_tokens: 20, total_tokens: 1520 } };
       return okJson(body);
     });
     const cfg = models.normalizeSettings({
@@ -3112,7 +3122,7 @@ test("引擎集成：captureFrame 的 cropRect 透传到 executeAction，move_re
   mockFetch(t, (_url, init) => {
     bodies.push(JSON.parse(init.body));
     modelCall++;
-    return okJson(textResp(modelCall === 1 ? '{"action":"move_rel","dx":150,"dy":-60}' : '{"action":"done"}'));
+    return okJson(textResp(modelCall === 1 ? '{"action":"move_rel","dx":150,"dy":-60}' : '{"action":"done","status":"completed"}'));
   });
   const cfg = models.normalizeSettings({
     strategy: "react", approval: "always", maxSteps: 6, maxFormatRetries: 0, stepDelayMs: 0,
@@ -3182,7 +3192,7 @@ test("动态视野坐标映射与整屏提示：重采外框漂移不改变模�
       executeAction: async (t, a, signal, check, ctx) => { check && check(); seenFrames.push(ctx.frame); },
     };
     let mc = 0;
-    mockFetch(t, () => { mc++; return okJson(textResp(mc === 1 ? "{\"action\":\"move\",\"x\":500,\"y\":500}" : "{\"action\":\"done\"}")); });
+    mockFetch(t, () => { mc++; return okJson(textResp(mc === 1 ? "{\"action\":\"move\",\"x\":500,\"y\":500}" : "{\"action\":\"done\",\"status\":\"completed\"}")); });
     const engine = createEngine({ io, getConfig: () => baseCfg });
     const r = await engine.runTask({ instruction: "悬停窗口中心", target });
     assert.equal(r.ok, true, r.reason);
@@ -3207,7 +3217,7 @@ test("动态视野坐标映射与整屏提示：重采外框漂移不改变模�
       executeAction: async (t, a, signal, check, ctx) => { check && check(); seenFrames.push(ctx.frame); },
     };
     let mc = 0;
-    mockFetch(t, () => { mc++; return okJson(textResp(mc === 1 ? "{\"action\":\"click\",\"x\":500,\"y\":500}" : "{\"action\":\"done\"}")); });
+    mockFetch(t, () => { mc++; return okJson(textResp(mc === 1 ? "{\"action\":\"click\",\"x\":500,\"y\":500}" : "{\"action\":\"done\",\"status\":\"completed\"}")); });
     const engine = createEngine({
       io, getConfig: () => baseCfg,
       hooks: { confirm: async () => { confirmed++; return true; } },
@@ -3226,7 +3236,7 @@ test("动态视野坐标映射与整屏提示：重采外框漂移不改变模�
       captureFrame: async () => ({ image: makeFakeImage(50), frame: { viewMode: "screen", cropRect: screenRect, reason: "window_bad_frames" } }),
     };
     let mc = 0;
-    mockFetch(t, () => { mc++; return okJson(textResp("{\"action\":\"done\"}")); });
+    mockFetch(t, () => { mc++; return okJson(textResp("{\"action\":\"done\",\"status\":\"completed\"}")); });
     const events = [];
     const engine = createEngine({ io, getConfig: () => baseCfg });
     const r = await engine.runTask({ instruction: "看画面", target, onEvent: (ev) => events.push(ev) });
@@ -3243,7 +3253,7 @@ test("动态视野坐标映射与整屏提示：重采外框漂移不改变模�
       ...makeFakeIO({ version: 70 }),
       captureFrame: async () => ({ image: makeFakeImage(70), frame: { viewMode: "screen", cropRect: screenRect, reason: "config_screen" } }),
     };
-    mockFetch(t, () => okJson(textResp("{\"action\":\"done\"}")));
+    mockFetch(t, () => okJson(textResp("{\"action\":\"done\",\"status\":\"completed\"}")));
     const events = [];
     const engine = createEngine({ io, getConfig: () => cfgScreen });
     const r = await engine.runTask({ instruction: "看整屏", target, onEvent: (ev) => events.push(ev) });
@@ -3616,7 +3626,7 @@ test("引擎新鲜帧栅栏：动作完成后模型收到晚于动作完成时�
     const url = body.messages[1].content[1].image_url.url;
     modelSawStamps.push(stampByUrl.get(url));
     if (userTexts.length === 1) return okJson(textResp('{"action":"click","x":400,"y":500}'));
-    return okJson(textResp('{"action":"done"}'));
+    return okJson(textResp('{"action":"done","status":"completed"}'));
   });
   const cfg = rhythmCfg();
   const engine = createEngine({ io, getConfig: () => cfg, hooks: { confirm: async () => true } });
@@ -3791,13 +3801,13 @@ test("sleep 单次上限与任务总预算夹紧、inspect 零输入免确认且
     '{"action":"inspect"}',
     '{"action":"sleep","ms":600}',
     '{"action":"sleep","ms":100}',
-    '{"action":"done"}',
+    '{"action":"done","status":"completed"}',
   ];
   const texts = [];
   mockFetch(t, (_u, init) => {
     const b = JSON.parse(init.body);
     texts.push(b.messages[1].content[0].text);
-    return okJson(textResp(modelTurns[texts.length - 1] || '{"action":"done"}'));
+    return okJson(textResp(modelTurns[texts.length - 1] || '{"action":"done","status":"completed"}'));
   });
   const cfg = { ...rhythmCfg(), sleepMaxSingleMs: 400, sleepTotalBudgetMs: 1000 };
   const engine = createEngine({
@@ -3887,9 +3897,9 @@ test("单次任务内交接小结触发、四要素与最近步骤保留、任�
     bodies.push(init.body);
     call++;
     if (taskBCalls.start !== -1 && call >= taskBCalls.start) {
-      return okJson(textResp('{"action":"done"}'));
+      return okJson(textResp('{"action":"done","status":"completed"}'));
     }
-    if (call >= 11) return okJson(textResp('{"action":"done"}'));
+    if (call >= 11) return okJson(textResp('{"action":"done","status":"completed"}'));
     const idx = call; // 1..10
     const x = 101 + (idx - 1);
     return okJson(textResp(JSON.stringify({
@@ -3981,7 +3991,7 @@ test("物理输入监视器启动失败回滚与引擎降级清理：不泄漏�
       stop() { engineMonStops++; },
     }),
   };
-  mockFetch(t, () => okJson(textResp(JSON.stringify({ action: "done" }))));
+  mockFetch(t, () => okJson(textResp(JSON.stringify({ action: "done", status: "completed" }))));
   const engine = createEngine({ io, getConfig: () => rhythmCfg(), hooks: { confirm: async () => true } });
   const r = await engine.runTask({ instruction: "监视器不可用降级测试", target: { h: 1, label: "Win" } });
   assert.equal(r.ok, true, r.reason);
@@ -4805,7 +4815,7 @@ test("assist done 支持附带只读摘要/清单：协议解析、引擎透传�
       finish_reason: "tool_calls",
       message: {
         tool_calls: [{
-          function: { name: "assist", arguments: JSON.stringify({ steps: [{ action: "done", text: listText }] }) },
+          function: { name: "assist", arguments: JSON.stringify({ steps: [{ action: "done", status: "completed", text: listText }] }) },
         }],
       },
     }],
@@ -4816,7 +4826,7 @@ test("assist done 支持附带只读摘要/清单：协议解析、引擎透传�
   assert.equal(parsed.message, listText);
 
   const plainDone = parseResponse({
-    choices: [{ finish_reason: "tool_calls", message: { tool_calls: [{ function: { name: "assist", arguments: JSON.stringify({ steps: [{ action: "done" }] }) } }] } }],
+    choices: [{ finish_reason: "tool_calls", message: { tool_calls: [{ function: { name: "assist", arguments: JSON.stringify({ steps: [{ action: "done", status: "completed" }] }) } }] } }],
   }, { protocol: "assist" });
   assert.equal(plainDone.done, true);
   assert.equal(plainDone.message, undefined);
@@ -4885,7 +4895,7 @@ test("统一插话语义（ASR）：暂停期间确认放行不落地，误触�
     const item = { settled: false, respond: (o) => { if (!item.settled) { item.settled = true; resolve(okJson(o)); } } };
     reqs.push(item);
   }));
-  const settleAll = () => { for (const r of reqs) r.respond(textResp('{"action":"done"}')); };
+  const settleAll = () => { for (const r of reqs) r.respond(textResp('{"action":"done","status":"completed"}')); };
   const cfg = models.normalizeSettings({
     mode: "full_duplex", strategy: "react", approval: "always", maxSteps: 6, stepDelayMs: 0, maxFormatRetries: 0,
     profiles: { p1: { kind: "vision", url: "http://127.0.0.1:5555/v1", model: "m", protocol: "json" } },
@@ -5744,8 +5754,8 @@ test("GPT-Live 委派由已选视觉策略判断，澄清不执行动作或触�
     responder: (body) => {
       requests++;
       assert.equal(body.model, "m");
-      assert.match(JSON.stringify(body.messages), /待澄清：/);
-      return { action: "done", text: "待澄清：你想看哪份报表？" };
+      assert.match(JSON.stringify(body.messages), /needs_clarification/);
+      return { action: "done", status: "needs_clarification", text: "你想看哪份报表？" };
     },
   });
   const target = { h: 1, label: "MockWin" };
@@ -5755,7 +5765,7 @@ test("GPT-Live 委派由已选视觉策略判断，澄清不执行动作或触�
   assert.equal(result.reason, "你想看哪份报表？");
   assert.deepEqual([requests, launches, actions], [1, 0, 0]);
   await engine.runTask({ instruction: "打开微信", target });
-  assert.deepEqual([requests, launches, actions], [1, 1, 0]);
+  assert.deepEqual([requests, launches, actions], [2, 0, 0]);
 });
 
 test("密钥只属于原档案的服务，切换服务或地址不继承旧凭证", () => {
@@ -5864,7 +5874,7 @@ test("普通文字任务也可由视觉模型先追问，不执行点击", async
   io.executeAction = async () => { actions++; };
   const engine = makeEngineWithCfg(t, {
     io,
-    responder: () => ({ action: "done", text: "待澄清：请指定目标文件" }),
+    responder: () => ({ action: "done", status: "needs_clarification", text: "请指定目标文件" }),
   });
   const result = await engine.runTask({ instruction: "把它发到文件传输助手", target: { h: 1, label: "MockWin" } });
   assert.equal(result.clarification, true);
@@ -5879,10 +5889,10 @@ test("模型只给坐标、引用示例、截断或同时声称完成时，不�
   for (const response of [
     textResp("(500,500)"), textResp("仅举例：" + JSON.stringify(click)),
     textResp("[" + JSON.stringify(click) + ","), cut,
-    textResp(JSON.stringify([click, { action: "done" }])),
+    textResp(JSON.stringify([click, { action: "done", status: "completed" }])),
     textResp(JSON.stringify({ ...click, done: true })),
     textResp("action:LONG_PRESS point:500,500"),
-    fnResp("assist", { steps: [click, { action: "done" }] }),
+    fnResp("assist", { steps: [click, { action: "done", status: "completed" }] }),
     fnResp("unknown", click),
   ]) assert.throws(() => parseResponse(response, { protocol: "auto" }), (e) => e.kind === "FORMAT");
   assert.deepEqual(parseResponse(textResp(JSON.stringify(click)), { protocol: "auto" }).steps, [click]);
@@ -5896,7 +5906,7 @@ test("动作不明确时请求模型重答，不能从示例里提取点击", as
   io.executeAction = async () => { actions++; };
   const engine = makeEngineWithCfg(t, {
     io, cfgExtra: { maxFormatRetries: 1 },
-    responder: () => ++calls === 1 ? '示例：{"action":"click","x":500,"y":500}' : { action: "done", text: "待澄清：请指定文件" },
+    responder: () => ++calls === 1 ? '示例：{"action":"click","x":500,"y":500}' : { action: "done", status: "needs_clarification", text: "请指定文件" },
   });
   const result = await engine.runTask({ instruction: "整理这个", target: { h: 1, label: "MockWin" } });
   assert.equal(result.clarification, true);
@@ -6077,7 +6087,7 @@ for (const outcome of ["allow", "deny", "cancel", "wrongWindow"]) {
     io.sleep = async () => {};
     io.capture = async target => { captured.push(target.h); return makeFakeImage(1); };
     io.appTools = createAppTools({
-      appWindows: () => [],
+      appWindows: () => launched.length ? [{ h: 2, label: "chrome" }] : [], verifyPage: async () => true,
       identify: () => ({ h: 2, label: outcome === "wrongWindow" ? "other" : "chrome" }),
     }, { list: () => ["chrome"], launch: async (app, opts) => launched.push([app, opts.url]) });
     const ctrl = new AbortController();
@@ -6088,7 +6098,7 @@ for (const outcome of ["allow", "deny", "cancel", "wrongWindow"]) {
       },
       responder: body => typeof body.messages[1].content === "string"
         ? { action: "open_url", app: "chrome", url: "https://example.org" }
-        : { action: "done" },
+        : { action: "done", status: "completed" },
     });
     const result = await engine.runTask({
       instruction: "用谷歌浏览器带我去示例网站", target: { h: 1 },
@@ -6122,4 +6132,139 @@ test("视觉档案：显式 v3 地址经保存、角色解析和请求后不追�
   await models.chatVision(ep, { system: "test", content: "test" });
   assert.equal(seen[0].url, url + "/chat/completions");
   assert.equal(JSON.parse(seen[0].init.body).model, profile.model);
+});
+
+// A task is judged against the environment, including deliberately misleading model replies.
+test("任务验收：旧标签页不能靠 done 通过，拒绝后不访问，网页可验证后才能跨应用", async t => {
+  const { createAppTools } = require("../src/app-tools");
+  const io = makeFakeIO({ version: 1 });
+  let current, address, allow, calls, launches, captures, first, old;
+  io.sleep = async () => {};
+  io.capture = async w => { captures.push(w.label); return makeFakeImage(w.h); };
+  io.appTools = createAppTools({
+    appWindows: () => launches.length && current !== old ? [old, current] : [old], identify: () => current,
+    verifyPage: async (w, url) => w.h === 2 && address === url,
+  }, { list: () => ["chrome","notepad"], launch: async app => {
+    launches.push(app);
+    current = app === "chrome" ? (address ? { label: app, h: 2, pid: 2 } : old) : { label: app, h: 3, pid: 3 };
+  }});
+  const engine = makeEngineWithCfg(t, { io, confirm: async () => allow,
+    responder: body => {
+      calls++;
+      if (calls === 1) {
+        first = body.messages[1].content;
+        return { action: "open_url", app: "chrome", url: "https://example.org/" };
+      }
+      if (calls === 2 && address) return { action: "launch_app", app: "notepad" };
+      return { action: "done", status: "completed" };
+    } });
+  for (const mode of ["stale", "denied", "valid"]) {
+    current = old = { label: "chrome", h: 1, pid: 1 };
+    address = mode === "valid" ? "https://example.org/" : "";
+    allow = mode !== "denied";
+    launches = []; captures = []; calls = 0;
+    const r = await engine.runTask({ instruction: "改用 Chrome，然后开记事本", target: current,
+      context: { interruptedContext: { instruction: "访问示例网站", doneActions: [] } } });
+    assert.equal(r.status, mode === "valid" ? "completed" : mode === "denied" ? "denied" : "unverified", r.reason);
+    assert.equal(r.ok, mode === "valid");
+    assert.match(first, /访问示例网站/);
+    assert.deepEqual(launches, mode === "valid" ? ["chrome","notepad"] : allow ? ["chrome"] : []);
+    assert.deepEqual(captures, mode === "valid" ? ["chrome","notepad"] : []);
+  }
+});
+
+test("任务验收：终态不依赖回复标点，失败、无法验证和追问均不算成功", async t => {
+  const io = makeFakeIO({version:1});
+  let reply;
+  const engine = makeEngineWithCfg(t, { io, responder: () => reply });
+  for (const status of ["failed","unverified","needs_clarification","completed"]) {
+    reply = { action: "done", status, text: "结果" };
+    const r = await engine.runTask({ instruction:"查看当前画面" });
+    assert.equal(r.status,status);
+    assert.equal(r.ok,status === "completed");
+  }
+  for (const text of [undefined,"待澄清:哪一份？","待澄清：哪一份？","页面加载失败，无法完成"]) {
+    reply = {action:"done",text};
+    assert.equal((await engine.runTask({instruction:"查看页面"})).ok,false);
+  }
+});
+
+test("任务验收：后台网页只读，不能继续派发键鼠或应用操作", async t => {
+  const io = makeFakeIO({ version: 1 });
+  let launches = 0, calls = 0;
+  io.appTools = {
+    plan: async () => ({ url: "https://example.org/", detail: "打开网站" }),
+    execute: async () => { launches++; return { readOnly: true, proof: "displayed_site" }; },
+  };
+  io.captureVerifiedPage = async () => makeFakeImage(1);
+  const engine = makeEngineWithCfg(t, { io, confirm: async () => true,
+    responder: () => { calls++; return { action: "click", x: 100, y: 100 }; } });
+  const r = await engine.runTask({ instruction: "访问网站并点击" });
+  assert.equal(launches, 1);
+  assert.equal(calls, 1);
+  assert.equal(r.ok, false);
+  assert.equal(r.stats.executedSteps.length, 1);
+});
+
+test("视觉收尾只读核对新截图，画面变化不能决定成败", async (t) => {
+  for (const [proposed, verdict, expected, changed] of [
+    ["completed", { status: "completed", evidence: "已显示 5" }, "completed", false],
+    ["completed", { status: "failed", evidence: "仍显示 4" }, "failed", true],
+    ["completed", { status: "completed", evidence: "5", action: "click" }, "unverified", true],
+    ["completed", { status: "completed", evidence: " " }, "unverified", true],
+    ["unverified", { status: "completed", evidence: "已显示 5" }, "completed", true],
+    [undefined, { status: "completed", evidence: "已显示 5" }, "completed", true],
+    ["failed", null, "failed", true],
+    ["needs_clarification", null, "needs_clarification", true],
+  ]) {
+    const world = { version: 1, focused: true };
+    const io = makeFakeIO(world);
+    let clicks = 0, plans = 0;
+    const reviews = [];
+    io.executeAction = async () => { clicks++; if (changed) world.version++; };
+    const engine = makeEngineWithCfg(t, {
+      io,
+      responder: () => ++plans === 1 ? { action: "click", x: 200, y: 300 }
+        : { action: "done", status: proposed, text: "执行者原话" },
+      review: body => { reviews.push(body); return verdict; },
+    });
+    const instruction = "调到 5";
+    const r = await engine.runTask({ instruction });
+    assert.equal(r.status, expected);
+    assert.equal(r.ok, expected === "completed");
+    assert.equal(clicks, 1);
+    assert.equal(reviews.length, verdict ? 1 : 0);
+    if (!verdict) continue;
+    const [body] = reviews;
+    assert.equal(body.tools, undefined);
+    assert.equal(body.messages.length, 2);
+    const content = body.messages[1].content;
+    assert.deepEqual(JSON.parse(content[0].text), { instruction });
+    assert.equal(content[1].image_url.url, makeFakeImage(world.version).toDataURL());
+    if (!r.ok) assert.doesNotMatch(r.reason, /执行者原话/);
+  }
+});
+
+test("最后一步只能验收一次，取消优先于验收成功", async (t) => {
+  for (const cancel of [false, true]) {
+    const ctrl = new AbortController();
+    let reviews = 0;
+    const engine = makeEngineWithCfg(t, {
+      io: makeFakeIO({ version: 1, focused: true }),
+      cfgExtra: { maxSteps: 1 },
+      responder: () => ({ action: "click", x: 200, y: 300 }),
+      review: () => {
+        reviews++;
+        if (cancel) ctrl.abort();
+        return { status: "completed", evidence: "已显示 5" };
+      },
+    });
+    const r = await engine.runTask({ instruction: "调到 5", gateToken: { signal: ctrl.signal, check() {} } });
+    assert.equal(reviews, 1);
+    assert.equal(r.stats.executedSteps.length, 1);
+    assert.equal(r.status, cancel ? "cancelled" : "completed");
+    if (!cancel) assert.deepEqual(r.stats.completion, {
+      trigger: "max_steps", proposed: null, review: "completed", final: "completed",
+    });
+  }
 });

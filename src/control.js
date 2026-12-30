@@ -271,7 +271,8 @@ function createControlBridge(deps) {
     const steps = rawSteps.map((s, i) => ({
       action: s.action,
       label: s.targetLabel || "",
-      changed: !!s.changed,
+      changed: s.changed ?? null,
+      evidence: s.evidence,
       dispatchMs: dispEvs[i] ? dispEvs[i].ms : null,
       atMs: doneEvs[i] ? doneEvs[i].ms : null,
       durationMs: doneEvs[i] && dispEvs[i] ? Math.max(0, doneEvs[i].ms - dispEvs[i].ms) : null,
@@ -293,6 +294,7 @@ function createControlBridge(deps) {
       : "";
     entry.result = {
       ok: !!res.ok,
+      status: res.status,
       reason: res.reason || "",
       ...(message ? { message } : {}),
       finishReason: res.stats?.finishReason || "",
@@ -358,6 +360,8 @@ function createControlBridge(deps) {
         action: ev.action,
         label: ev.label || ev.text || "",
         changed: ev.changed,
+        status: ev.status,
+        evidence: ev.evidence,
       });
     } else if (ev.type === "model_response") {
       pushEvent("engine", { ms: ev.ms, engineType: "model_response", model: ev.model, modelMs: ev.ms, usage: ev.usage || null, done: ev.done });

@@ -1,36 +1,3 @@
-const aliases = new Map(
-  Object.entries({
-    微信: "wechat",
-    wechat: "wechat",
-    weixin: "wechat",
-    浏览器: "edge",
-    edge: "edge",
-    谷歌浏览器: "chrome",
-    chrome: "chrome",
-    记事本: "notepad",
-    计算器: "calc",
-    资源管理器: "explorer",
-    文件资源管理器: "explorer",
-    word: "word",
-    excel: "excel",
-    vscode: "vscode",
-    teams: "teams",
-    whatsapp: "whatsapp",
-  }),
-);
-function launchName(t) {
-  if (
-    /^(?:请|帮我|请帮我)?(?:打开|启动)(?:微信(?:的|里面的|里的|然后|并|再|并且)?(?:打开|进入|找到)?(?:我们的)?)?文件(?:传输)?助手$/.test(
-      t.replace(/[\s，。,.！!]/g, ""),
-    )
-  )
-    return "filehelper";
-  const match = t
-    .toLowerCase()
-    .replace(/[\s，。,.！!]/g, "")
-    .match(/^(?:请|帮我|请帮我)?(?:打开|启动)(.+)$/);
-  return match ? aliases.get(match[1]) : undefined;
-}
 function preview(a) {
   if (a.action === "sleep") return ["等待片刻", `等待 ${Math.round(a.ms)} 毫秒让画面加载稳定，不点击也不输入。`];
   if (a.action === "inspect") return ["查看当前画面", "不做任何点击或输入，只重新获取一张最新画面。"];
@@ -103,4 +70,4 @@ function unchanged(before, after, step) {
   const wide = (im) => im.resize({ width: 320 }).toBitmap();
   return diffRatio(wide(before), wide(after)) <= 0.012;
 }
-module.exports = { launchName, preview, unchanged };
+module.exports = { preview, unchanged };

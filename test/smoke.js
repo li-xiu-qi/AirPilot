@@ -67,13 +67,18 @@ module.exports = async ({
         try {
           body = JSON.parse(raw.toString("utf8"));
         } catch {}
+        if (body.messages?.[0]?.content === require("../src/task-review").prompt) {
+          return res.end(JSON.stringify({ choices: [{ finish_reason: "stop", message: {
+            content: JSON.stringify({ status: "completed", evidence: "模拟目标已显示" }),
+          } }] }));
+        }
         if (body.messages?.[0]?.content === "只回复 OK") {
           res.end(JSON.stringify({ choices: [{ finish_reason: "stop", message: { content: "OK" } }] }));
           return;
         }
         const outBody = responder
           ? responder(body, httpSeen.filter((x) => x.url === "/v1/chat/completions").length)
-          : { choices: [{ finish_reason: "stop", message: { content: '{"action":"done"}' } }] };
+          : { choices: [{ finish_reason: "stop", message: { content: '{"action":"done","status":"completed"}' } }] };
         if (outBody.delayMs) {
           setTimeout(() => res.end(JSON.stringify(outBody.payload)), outBody.delayMs);
           return;
@@ -103,6 +108,10 @@ module.exports = async ({
       if (t.h !== current.h) throw Error("投递窗口不一致");
       if (a.action === "write" && passwordField) throw Error("密码框禁止写入");
       ops.push({ target: t.label, ...a });
+      if (a.action === "click" && ops.filter(op => op.action === "click").length === 1) {
+        // The first confirmed click opens a new view. Later clicks exercise the unchanged screen.
+        signalImage(require("electron").nativeImage.createFromBitmap(Buffer.alloc(96 * 64 * 4, 255), { width: 96, height: 64 }));
+      }
     },
     field: async () => {
       if (passwordField) throw Error("当前焦点是密码框");
@@ -315,7 +324,7 @@ module.exports = async ({
 
     // 3.5 常驻输入框回车直接派活：无需先切模式或点键盘图标，发送后自动清空并执行
     await ui("quick", { mode: "full_duplex", strategy: "react", approval: "low_risk" });
-    responder = () => ({ model: "smoke-vl", choices: [{ finish_reason: "stop", message: { content: '{"action":"done"}' } }] });
+    responder = () => ({ model: "smoke-vl", choices: [{ finish_reason: "stop", message: { content: '{"action":"done","status":"completed"}' } }] });
     const httpBeforeInput = httpSeen.filter((x) => x.url === "/v1/chat/completions").length;
     await js(`
       document.getElementById('text').value = '往下滚动';
@@ -341,7 +350,7 @@ module.exports = async ({
     responder = () => {
       stepIdx++;
       if (stepIdx === 1) return { model: "smoke-vl", choices: [{ finish_reason: "stop", message: { content: '{"action":"click","x":400,"y":500}' } }] };
-      return { model: "smoke-vl", choices: [{ finish_reason: "stop", message: { content: '{"action":"done"}' } }] };
+      return { model: "smoke-vl", choices: [{ finish_reason: "stop", message: { content: '{"action":"done","status":"completed"}' } }] };
     };
     stepIdx = 0;
     const runAllow = session.submitText("点击页面中的目标按钮");
@@ -403,7 +412,7 @@ module.exports = async ({
           payload: { model: "smoke-vl", choices: [{ finish_reason: "stop", message: { content: '{"action":"click","x":111,"y":111}' } }] },
         };
       }
-      return { model: "smoke-vl", choices: [{ finish_reason: "stop", message: { content: '{"action":"done"}' } }] };
+      return { model: "smoke-vl", choices: [{ finish_reason: "stop", message: { content: '{"action":"done","status":"completed"}' } }] };
     };
     const pOld = session.submitText("点击旧目标按钮");
     await poll(() => delayedCalls >= 1, "旧模型请求已发出");

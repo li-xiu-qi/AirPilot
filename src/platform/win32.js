@@ -484,6 +484,7 @@ function appWindows() {
 
 module.exports = {
   appWindows,
+  verifyPage: require("../page-proof").verifyPage,
   active,
   postPointer,
   identify,

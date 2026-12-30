@@ -132,10 +132,16 @@ function normalizeAction(raw, opts = {}) {
     throw new ProtocolError("动作不是对象");
   const space = SPACES.includes(opts.coordinateSpace) ? opts.coordinateSpace : "unit";
   const name = String(raw.action || raw.type || raw.op || "").trim().toLowerCase();
+  if (opts.application && ["open_url", "launch_app", "focus_window", "menu_app"].includes(name)) {
+    return { action: "application", choice: opts.application(raw) };
+  }
   if (["done", "finish", "finished", "complete", "completed", "task_done", "terminate"].includes(name)) {
     const rawMsg = raw.text ?? raw.message ?? raw.summary ?? raw.note;
     const message = typeof rawMsg === "string" && rawMsg.trim() ? rawMsg.trim().slice(0, 1200) : "";
-    return message ? { done: true, message } : { done: true };
+    const status = raw.status;
+    if (status !== undefined && !["completed", "failed", "unverified", "needs_clarification"].includes(status))
+      throw new ProtocolError("未知任务状态");
+    return { done: true, ...(message && { message }), ...(status && { status }) };
   }
   if (["shell", "run", "exec", "command", "open", "launch", "open_app"].includes(name))
     throw new ProtocolError("模型提议了脚本、命令或启动程序类动作，已拦截", "UNSAFE");
@@ -294,6 +300,9 @@ function fromToolCall(call, opts) {
     const rawMsg = doneItem?.message ?? args?.message ?? args?.summary ?? (out.some((x) => x.done) ? args?.text : "");
     const message = typeof rawMsg === "string" && rawMsg.trim() ? rawMsg.trim().slice(0, 1200) : "";
     const r = { steps: out.filter((x) => !x.done), done: out.some((x) => x.done) };
+    const terminal = out.find(x => x.done);
+    if (terminal?.status) r.status = terminal.status;
+    if (terminal && out.length > 1) throw new ProtocolError("执行动作与完成信号必须分开返回");
     if (message) r.message = message;
     if (typeof args?.goal === "string" && args.goal.trim()) r.goal = args.goal.trim().slice(0, 160);
     return r;
@@ -305,6 +314,9 @@ function fromToolCall(call, opts) {
     const rawMsg = doneItem?.message ?? args?.message ?? args?.summary ?? (out.some((x) => x.done) ? args?.text : "");
     const message = typeof rawMsg === "string" && rawMsg.trim() ? rawMsg.trim().slice(0, 1200) : "";
     const r = { steps: out.filter((x) => !x.done), done: out.some((x) => x.done) };
+    const terminal = out.find(x => x.done);
+    if (terminal?.status) r.status = terminal.status;
+    if (terminal && out.length > 1) throw new ProtocolError("执行动作与完成信号必须分开返回");
     if (message) r.message = message;
     if (typeof args?.goal === "string" && args.goal.trim()) r.goal = args.goal.trim().slice(0, 160);
     return r;
@@ -325,6 +337,9 @@ function fromJsonPayload(obj, opts) {
       const rawMsg = doneItem?.message ?? (done ? obj.message ?? obj.summary ?? obj.text : "");
       const message = typeof rawMsg === "string" && rawMsg.trim() ? rawMsg.trim().slice(0, 1200) : "";
       const r = { steps: out.filter((x) => !x.done), done };
+      const terminal = out.find(x => x.done);
+      if (terminal?.status) r.status = terminal.status;
+      if (done && r.steps.length) throw new ProtocolError("执行动作与完成信号必须分开返回");
       if (message) r.message = message;
       if (typeof obj.goal === "string" && obj.goal.trim()) r.goal = obj.goal.trim().slice(0, 160);
       return r;
@@ -337,11 +352,11 @@ function fromJsonPayload(obj, opts) {
     }
     if (obj.confidence !== undefined && (obj.action || obj.type)) {
       const norm = normalizeAction(obj, opts);
-      if (norm.done) return norm.message ? { steps: [], done: true, message: norm.message, confidence: Number(obj.confidence) } : { steps: [], done: true, confidence: Number(obj.confidence) };
+      if (norm.done) return { ...norm, steps: [], confidence: Number(obj.confidence) };
       return { steps: [norm], done: false, confidence: Number(obj.confidence) };
     }
     const norm = normalizeAction(obj, opts);
-    return norm.done ? (norm.message ? { steps: [], done: true, message: norm.message } : { steps: [], done: true }) : { steps: [norm], done: false };
+    return norm.done ? { ...norm, steps: [] } : { steps: [norm], done: false };
   }
   throw new ProtocolError("JSON 结构不含动作");
 }
@@ -395,6 +410,7 @@ function fromGelab(text, opts) {
 // 从完整 chat/completions 响应解析统一结果 { steps, done, confidence? }
 function parseResponse(resp, opts = {}) {
   const result = parsePayload(resp, opts);
+  if (result.steps.length > 1 && result.steps.some(s => s.action === "application")) throw new ProtocolError("应用操作必须单独执行");
   if (result.done && result.steps.length) throw new ProtocolError("执行动作与完成信号必须分开返回");
   return result;
 }

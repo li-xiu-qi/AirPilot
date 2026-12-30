@@ -15,7 +15,7 @@ const {
 const fs = require("node:fs"),
   path = require("node:path");
 
-const { preview, launchName } = require("./actions");
+const { preview } = require("./actions");
 const desktop = require("./desktop");
 const { createEngine } = require("./engine");
 const { DuplexSession } = require("./duplex");
@@ -509,19 +509,12 @@ const io = {
       desktop.apply(t, action, takeMouse, ctx);
     }
   },
-  appTools: !test && process.platform === "win32" ? require("./app-tools").createAppTools(desktop, {
+  captureVerifiedPage: (t, url, signal) => require("./page-proof").captureVerifiedPage(desktopCapturer, desktop, t, url, signal, t.proof === "displayed_site"),
+  appTools: !test ? require("./app-tools").createAppTools(desktop, {
+    platform: process.platform,
     menu: file => shell.openPath(file),
     wechat: (token, helper) => require("./wechat").wechat(token, helper, cfg.takeMouse === true),
   }) : null,
-  handleLaunch: async (instruction, token) => {
-    if (test || process.platform === "win32") return { handled: false };
-    const app = launchName(instruction);
-    if (!app || app === "filehelper") return { handled: false };
-    token.check();
-    await desktop.launchApp(app);
-    token.check();
-    return { handled: true, ok: true, message: "已请求打开 " + app };
-  },
 };
 
 const engine = createEngine({

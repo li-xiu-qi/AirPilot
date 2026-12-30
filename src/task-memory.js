@@ -99,6 +99,7 @@ function createTaskMemory({
     else if (foldState.lastNotes.length && /中断|未执行|失败/.test(foldState.lastNotes[foldState.lastNotes.length - 1]))
       stateText = foldState.lastNotes[foldState.lastNotes.length - 1];
     else if (feedback) stateText = String(feedback).slice(0, 140);
+    else if (lastItem?.action?.action === "app_tool") stateText = "已执行应用操作，需核对画面。";
     else if (lastItem) stateText = lastItem.changed === false ? "最近一次操作后画面无明显变化，需核对目标位置或继续观察。" : "最近一次操作已执行且画面有变化，状态推进正常。";
     else stateText = "刚完成上下文压缩，暂无新的异常。";
     const viewShort = viewNote && String(viewNote).trim() ? "视野：" + (/整屏/.test(viewNote) ? "整屏画面" : "窗口局部裁剪画面") + "。" : "";
