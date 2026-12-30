@@ -67,6 +67,10 @@ module.exports = async ({
         try {
           body = JSON.parse(raw.toString("utf8"));
         } catch {}
+        if (body.messages?.[0]?.content === "只回复 OK") {
+          res.end(JSON.stringify({ choices: [{ finish_reason: "stop", message: { content: "OK" } }] }));
+          return;
+        }
         const outBody = responder
           ? responder(body, httpSeen.filter((x) => x.url === "/v1/chat/completions").length)
           : { choices: [{ finish_reason: "stop", message: { content: '{"action":"done"}' } }] };

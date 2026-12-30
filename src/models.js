@@ -431,23 +431,23 @@ async function checkProfile(cfg, profileId) {
   const sig = new AbortController().signal;
   if (p.kind === "asr") {
     await transcribeProfile(ep, Buffer.alloc(32000), sig);
-    return "语音转写正常";
+    return { ok: true, text: "语音转写端点已响应" };
   }
+  let listed = null;
   try {
     const r = await endpointFetch(ep, "/models", sig);
-    if (Array.isArray(r.data) && r.data.length && !r.data.some((x) => x.id === ep.model))
-      return "服务在线，但未列出模型 ID「" + ep.model + "」";
-    return "视觉模型服务在线";
+    if (Array.isArray(r.data)) listed = r.data.some(x => x.id === ep.model);
+  } catch {
+    // Some endpoints restrict the catalog independently from inference.
+  }
+  const directory = listed === null ? "未取得清单" : listed ? "清单已列出模型" : "清单未列出模型";
+  try {
+    const r = await chatVision(ep, { system: "只回复 OK", content: "这是一条连接检查指令。请只输出大写英文字母 OK，不添加其他字符。", maxTokens: 128, signal: sig });
+    const choice = r?.choices?.[0];
+    const ok = choice?.finish_reason !== "length" && choice?.message?.content?.trim?.().toUpperCase() === "OK";
+    return { listed, ok, text: directory + (ok ? "，文本推理通过" : "，文本推理未返回预期结果") };
   } catch (e) {
-    // 部分服务不实现 /models，用最小请求验证真实推理链路；若因密钥错误 401 则直接报错
-    if (/HTTP 401|HTTP 403/.test(e.message)) throw e;
-    const r = await chatVision(ep, {
-      system: "只回复 OK",
-      content: [{ type: "text", text: "测试" }],
-      maxTokens: 8,
-      signal: sig,
-    });
-    return r?.choices?.[0] ? "推理端点可达（不支持模型清单查询）" : "服务响应异常";
+    return { listed, ok: false, text: directory + "，推理请求失败：" + e.message };
   }
 }
 

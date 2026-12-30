@@ -94,6 +94,8 @@ test("按住期间停顿不提交，松开只取一次录音", () => {
 });
 
 test("地址与隐私", () => {
+  assert.equal(base("https://example.org/api/plan/v3/chat/completions"), "https://example.org/api/plan/v3");
+  assert.equal(base("https://example.org/api"), "https://example.org/api/v1");
   assert.throws(() => base("http://example.org"));
   assert.throws(() => base("http://user:pw@127.0.0.1:8090"));
   assert.throws(() => base("https://example.com/v1?x=1"));
@@ -6097,3 +6099,27 @@ for (const outcome of ["allow", "deny", "cancel", "wrongWindow"]) {
     assert.deepEqual(captured, outcome === "allow" ? [2] : []);
   });
 }
+
+test("任务验收：模型清单与实际推理分开检查", async t => {
+  const cfg = models.normalizeSettings({profiles:{v1:{kind:"vision",model:"m",url:"http://127.0.0.1:8080/v1"}}});
+  let answer = {choices:[]};
+  mockFetch(t, url => okJson(url.endsWith("/models") ? {data:[{id:"other"}]} : answer));
+  const bad = await models.checkProfile(cfg,"v1");
+  assert.equal(bad.ok,false);
+  assert.equal(bad.listed,false);
+  answer = textResp("OK","m");
+  const good = await models.checkProfile(cfg,"v1");
+  assert.equal(good.ok,true);
+  assert.equal(good.listed,false);
+});
+
+test("视觉档案：显式 v3 地址经保存、角色解析和请求后不追加 v1", async t => {
+  const url = "https://ark.cn-beijing.volces.com/api/plan/v3";
+  const profile = { kind: "vision", provider: "custom", model: "deepseek-v4.1-flash-1214", url };
+  const cfg = models.normalizeSettings({ profiles: { ark: profile }, roles: { policy: "ark" } });
+  const ep = models.resolveRole(cfg, "policy");
+  const seen = mockFetch(t, () => okJson({ choices: [] }));
+  await models.chatVision(ep, { system: "test", content: "test" });
+  assert.equal(seen[0].url, url + "/chat/completions");
+  assert.equal(JSON.parse(seen[0].init.body).model, profile.model);
+});

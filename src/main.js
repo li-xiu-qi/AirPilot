@@ -735,10 +735,10 @@ async function ui(op, v) {
             if (v?.secrets?.[id]) {
               const tmp = { ...c, profileKeys: { ...c.profileKeys, [id]: v.secrets[id].trim() } };
               const r = await checkProfile(tmp, id);
-              checkReport.push({ id, label: p.label, ok: true, text: r });
+              checkReport.push({ id, label: p.label, ...r });
             } else {
               const r = await checkProfile(c, id);
-              checkReport.push({ id, label: p.label, ok: true, text: r });
+              checkReport.push({ id, label: p.label, ...r });
             }
           } catch (e) {
             checkReport.push({ id, label: c.profiles[id]?.label || id, ok: false, text: e.message });

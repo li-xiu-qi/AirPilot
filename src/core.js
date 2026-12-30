@@ -79,7 +79,7 @@ function base(v) {
   const s = u.href
     .replace(/\/+$/, "")
     .replace(/\/(audio\/transcriptions|chat\/completions|models)$/, "");
-  return s.endsWith("/v1") ? s : s + "/v1";
+  return /\/v[1-9]\d*$/.test(s) ? s : s + "/v1";
 }
 async function call(cfg, type, route, signal, body, timeoutMs = 30000) {
   const headers = {};

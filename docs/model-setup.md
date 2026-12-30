@@ -122,6 +122,12 @@ DashScope 提供 OpenAI 兼容接口，适合不方便在本地跑大参数模�
 - 国际站 OpenAI 兼容地址：`https://dashscope-intl.aliyuncs.com/compatible-mode/v1`
 - 设置环境变量 `DASHSCOPE_API_KEY`（或在界面密钥框填写后加密保存），`model` 填写你账号在 DashScope 控制台已开通的具体模型 ID。保存后也可在界面「视觉模型」下拉中直接切换这份档案。
 
+### 火山方舟 Agent Plan
+
+在「设置 → 模型 → 管理」新建视觉档案，服务选「自定义服务（OpenAI 兼容）」，填写套餐专用密钥。地址填 `https://ark.cn-beijing.volces.com/api/plan/v3`，模型填 `deepseek-v4.1-flash-1214`，在「高级参数」里选「标准工具调用」（`assist`）和「千分坐标」（`unit`）。地址末尾保留 `v3`。请核对[套餐接入说明](https://docs.volcengine.com/docs/ark/agent-plan-personal-other-tools)，避免误填按量计费地址。
+
+选为视觉模型并保存后，指令和目标窗口截图会发送到火山方舟。实时语音仍使用原来的独立档案。
+
 ## 使用 Kimi 看屏幕（可选）
 
 1. 在「视觉模型」（即主策略 `policy`）下拉选择 Kimi 档案（`kimi`），或点右侧「管理」在档案列表选中「Kimi 云端」：地址固定 `https://api.moonshot.cn/v1`，输出格式默认标准工具调用（`assist`）。
