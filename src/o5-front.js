@@ -1,5 +1,5 @@
 // 实时语音前台协议客户端（纯 Node，零 Electron 依赖）。
-// 职责：维持全双工实时语音 WebSocket、声明派活、急停和回答转交工具、
+// 职责：维持全双工实时语音 WebSocket、声明派活、状态查询、急停和回答转交工具、
 // 按 1 秒一帧推送 16 kHz 音频、下发独立事件回灌、处理限流退避与按排程时钟的打断丢弃。
 // 不在本模块内执行任何键鼠或安全确认放行操作。
 const crypto = require("node:crypto");
@@ -56,6 +56,15 @@ const FRONT_TOOLS = [
   {
     type: "function",
     function: {
+      name: "query_task",
+      description:
+        "只读查询当前后台任务状态；用户问进度、到哪了、是否还在执行、是否暂停或等待确认时调用。不会启动、停止或修改任务，也不会读取桌面画面。",
+      parameters: { type: "object", properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "stop_task",
       description: "用户要求停下、取消、别点了、急停或不再继续当前操作时立即调用，刹住后台正在执行的键鼠动作。用户只是改口换新目标时优先用 dispatch_task，不要先停再派。",
       parameters: {
@@ -77,9 +86,10 @@ const DEFAULT_ROLE_PROMPT = [
   "你是 AirPilot 的实时语音前台，用简短自然的中文口语和用户交流；真正看屏幕和点鼠标键盘的是后台视觉执行器。",
   "规则：1）用户让你操作电脑、看屏幕内容或点哪里时，先用一句 15 到 20 字以内的自然短句承接（如「好，我这就帮你看一下」），同时调用 dispatch_task 派活；如果只是闲聊问答或不需要电脑操作，直接用短句口头回答，不调工具。",
   "2）用户中途改口、换目标或补充新要求时，直接调用 dispatch_task 传入新目标，系统会先停旧任务再执行新任务，不要拆成先停后派两步；用户喊停、说别动、停下时立即调用 stop_task。用户打断你说话时马上停嘴听用户说。",
-  "3）dispatch_task 返回的只是「已受理」，后台真正做完、失败或遇到安全确认时会通过独立事件通知你；收到独立事件时主动用一句 15 到 20 字左右的短句口语播报。只复述事件里明确写出的事实，绝不添加事件里没有的细节，没做完或失败就照实说。",
-  "4）确认卡带 id 时用 report_reply 原样转交用户回答，未带 id 时只能提醒点按钮。不要朗读 id，不能代为批准或声称已经执行。",
-  "5）所有承接和播报都控制在一句短句，优先说结论，不念英文参数名、字段名或状态码，不啰嗦重复。",
+  "3）用户问当前任务的进度、状态、是否暂停或是否在等待确认时，调用 query_task，只根据返回的状态用一句短话回答；不要猜测进度，也不要因此派发新任务。",
+  "4）dispatch_task 返回的只是「已受理」，后台真正做完、失败或遇到安全确认时会通过独立事件通知你；收到独立事件时主动用一句 15 到 20 字左右的短句口语播报。只复述事件里明确写出的事实，绝不添加事件里没有的细节，没做完或失败就照实说。",
+  "5）确认卡带 id 时用 report_reply 原样转交用户回答，未带 id 时只能提醒点按钮。不要朗读 id，不能代为批准或声称已经执行。",
+  "6）所有承接和播报都控制在一句短句，优先说结论，不念英文参数名、字段名、任务编号或状态码，不啰嗦重复。",
 ].join("\n");
 
 function readTextFromSteps(steps, fallback) {
@@ -101,7 +111,8 @@ function defaultUrl(model, customUrl) {
 class O5FrontClient {
   constructor(opts = {}) {
     this.model = opts.model || DEFAULT_MODEL;
-    this.apiKey = String(opts.apiKey || "");
+    this.localBackend = opts.localBackend === true;
+    this.apiKey = this.localBackend ? "" : String(opts.apiKey || "");
     this.voiceWavB64 = opts.voiceWavB64 || VOICE_WAV_B64;
     this.rolePrompt = opts.rolePrompt || DEFAULT_ROLE_PROMPT;
     this.voiceOut = opts.voiceOut !== false; // false 为纯控制静音模式：不合成/播放语音，只调工具与执行
@@ -117,7 +128,7 @@ class O5FrontClient {
     this.now = opts.now || (() => performance.now());
     this.randomJitterMs = opts.randomJitterMs !== undefined ? Number(opts.randomJitterMs) : null;
 
-    this.url = opts.url || defaultUrl(this.model, opts.realtimeUrl);
+    this.url = opts.url || (this.localBackend ? opts.realtimeUrl : defaultUrl(this.model, opts.realtimeUrl));
     this.ws = null;
     this.ready = false;
     this.closed = false;
@@ -233,10 +244,10 @@ class O5FrontClient {
       this._retryAfterMs = 0;
       let settled = false;
       // 若调用方传入纯 base 地址（无 query），补上模型与音频模式参数
-      const wsUrl = this.url.includes("model=") ? this.url : defaultUrl(this.model, this.url);
+      const wsUrl = this.localBackend || this.url.includes("model=") ? this.url : defaultUrl(this.model, this.url);
       this.log("ws_connecting", { model: this.model });
 
-      const ws = this.wsFactory(wsUrl, ["map.realtime", `map-api-key.${this.apiKey}`], {
+      const ws = this.wsFactory(wsUrl, this.localBackend ? [] : ["map.realtime", `map-api-key.${this.apiKey}`], {
         handshakeTimeout: this.handshakeTimeoutMs,
         perMessageDeflate: false,
         maxPayload: 32 * 1024 * 1024,
@@ -274,7 +285,10 @@ class O5FrontClient {
         failBeforeReady(e, statusCode === 429 || statusCode >= 500);
       });
 
-      ws.on("open", () => this.log("ws_open"));
+      ws.on("open", () => {
+        this.log("ws_open");
+        if (this.localBackend && !this.closed && !settled) this.sendInit();
+      });
 
       ws.on("error", (err) => {
         this.log("ws_error", { message: String(err?.message || err).slice(0, 120) });
@@ -316,7 +330,26 @@ class O5FrontClient {
     });
   }
 
+  sendInit() {
+    if (this._initSent) return;
+    this._initSent = true;
+    this.log(this.localBackend ? "backend_send_init" : "queue_done_send_init");
+    this.send(this.buildInit());
+  }
+
   buildInit() {
+    if (this.localBackend) {
+      const role = this.voiceOut ? this.rolePrompt : SILENT_ROLE_SUFFIX + this.rolePrompt;
+      const text = role + '\n工具调用的每个参数必须完整写成 <param name="参数名">参数值</param>，放在 <function name="工具名"> 与 </function> 之间。';
+      return {
+        type: "session.init",
+        payload: {
+          fc_duplex: true, input_mode: "audio", generate_audio: this.voiceOut,
+          system: { segments: [{ kind: "text", text }], tools: FRONT_TOOLS },
+          config: { max_spoken_tokens: this.maxSpokenTokens, decode_mode: "greedy", decoding_policy: "constrained_decoding" },
+        },
+      };
+    }
     return {
       type: "session.init",
       payload: {
@@ -387,7 +420,7 @@ class O5FrontClient {
       type: "input.append",
       input: {
         input_id: `input_${String(seq).padStart(6, "0")}`,
-        audio_base64: f32buf.toString("base64"),
+        [this.localBackend ? "audio" : "audio_base64"]: f32buf.toString("base64"),
         sample_rate: 16000,
       },
     });
@@ -400,11 +433,7 @@ class O5FrontClient {
     if (typeof msg.unit_index === "number") this.maxUnitSeen = Math.max(this.maxUnitSeen, msg.unit_index);
 
     if (type === "session.queue_done" || type === "queue_done") {
-      if (!this._initSent) {
-        this._initSent = true;
-        this.log("queue_done_send_init");
-        this.send(this.buildInit());
-      }
+      this.sendInit();
       return;
     }
     if (type === "session.created") {
@@ -466,6 +495,10 @@ class O5FrontClient {
     if (type === "response.tool_call.done") {
       if (this.closed || !msg.tool_call_id || this._handledCalls.has(msg.tool_call_id)) return;
       this._handledCalls.add(msg.tool_call_id);
+      if (this.localBackend && msg.error) {
+        this.emit("session_error", { type, message: "工具调用格式有误，未执行，请重新说明" });
+        return;
+      }
       const call = msg.call || {};
       let args = call.arguments;
       if (typeof args === "string") {

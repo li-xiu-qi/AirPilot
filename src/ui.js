@@ -94,6 +94,7 @@ function syncRtCapture(s) {
 }
 
 const RT_UI_DEFAULTS = {
+  minicpm_local: { url: "ws://127.0.0.1:19095/backend", model: "MiniCPM-o-5_5" },
   modelbest: { url: "wss://api.modelbest.cn/v1/realtime", model: "minicpm-o5-realtime", keyHint: "面壁开放平台 API 密钥" },
   qwen_realtime: { url: "wss://dashscope.aliyuncs.com/api-ws/v1/realtime", model: "qwen3.8-omni-flash-realtime", keyHint: "阿里云百炼 DashScope API 密钥" },
   stepfun_realtime: { url: "wss://api.stepfun.com/v1/realtime", model: "stepaudio-3-realtime", keyHint: "阶跃星辰 StepFun API 密钥" },
@@ -110,11 +111,12 @@ function updateRtFields(resetPreset = false) {
   if ($("asrBindItem")) $("asrBindItem").hidden = isRt;
   if ($("rtProviderRow")) $("rtProviderRow").hidden = !isRt;
   if ($("rtUrlRow")) $("rtUrlRow").hidden = !showCustom;
-  if ($("rtModelRow")) $("rtModelRow").hidden = !showCustom;
-  $("rtKeyRow").hidden = !isRt;
+  if ($("rtModelRow")) $("rtModelRow").hidden = !showCustom || prov === "minicpm_local";
+  $("rtKeyRow").hidden = !isRt || prov === "minicpm_local";
   $("rtVoiceOutRow").hidden = !isRt;
   $("liveHint").hidden = !isRt || prov !== "gpt_live";
-  $("rtHint").hidden = !isRt;
+  $("rtHint").hidden = !isRt || prov === "minicpm_local";
+  $("localRtHint").hidden = !isRt || prov !== "minicpm_local";
   if (resetPreset && $("rtUrlInput") && $("rtModelInput")) {
     $("rtKeyInput").value = "";
     $("rtUrlInput").value = preset.url;
@@ -448,7 +450,7 @@ function collectSavePayload() {
     id: "realtime-o5",
     kind: "realtime",
     provider: rtProv,
-    protocol: rtProv === "gpt_live" ? "gpt_live" : rtProv === "modelbest" ? "fc_v5" : "openai_realtime",
+    protocol: rtProv === "minicpm_local" ? "fc_backend" : rtProv === "gpt_live" ? "gpt_live" : rtProv === "modelbest" ? "fc_v5" : "openai_realtime",
     url: rtProv === "modelbest" ? rtPreset.url : ($("rtUrlInput")?.value.trim() || rtPreset.url),
     model: rtProv === "modelbest" ? rtPreset.model : ($("rtModelInput")?.value.trim() || rtPreset.model),
   };

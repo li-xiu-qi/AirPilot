@@ -4210,7 +4210,7 @@ test("rt-ws 本地握手、掩码双向帧、ping/pong 与 429 Retry-After 响�
   assert(rejectInfo.bodyText.includes("concurrency_limit"));
 });
 
-test("O5 前台初始化只声明 3 个工具，协议层拦截伪造放行工具，音频泵与独立事件确认正常", async (t) => {
+test("O5 前台初始化只声明 4 个工具，协议层拦截伪造放行工具，音频泵与独立事件确认正常", async (t) => {
   const srv = await startFakeRtServer(t);
   srv.onConn((conn) => {
     conn.handlers.push((msg, c) => {
@@ -4232,9 +4232,9 @@ test("O5 前台初始化只声明 3 个工具，协议层拦截伪造放行工�
   const init = srv.stats.inits[0].payload;
   assert.deepEqual(
     init.system.tools.map((x) => x.function.name).sort(),
-    ["dispatch_task", "report_reply", "stop_task"],
+    ["dispatch_task", "query_task", "report_reply", "stop_task"],
   );
-  assert.equal(FRONT_TOOLS.length, 3);
+  assert.equal(FRONT_TOOLS.length, 4);
   assert.equal(init.config.auto_execute_tools, false);
   assert.equal(init.config.runtime, "fc_duplex");
   assert.equal(init.config.sample_rate, 16000);
@@ -4433,7 +4433,7 @@ test("429 按 Retry-After 退避重试，耗尽后管理器自动切回原 ASR�
   assert.equal(fallbackOnManual, 0, "用户主动挂断不自动重启普通 ASR");
 });
 
-test("2 工具接入真实 DuplexSession：单任务互斥、门禁提醒去重、急停与挂断绝不放行确认", async (t) => {
+test("派活与急停接入真实 DuplexSession：单任务互斥、门禁提醒去重、急停与挂断绝不放行确认", async (t) => {
   const cfg = normalizeSettings({ approval: "always" });
   let allowLanded = 0;
   let releaseConfirm = null;
@@ -4652,6 +4652,79 @@ test("真实结果回灌与任务匹配：只回灌当前派活的真实摘要/�
   mgr.onTaskResult("继续输入", null, { cancelled: true, reason: "已取消" }, 103);
   await sleepMs(30);
   assert.equal(sent.length, 3);
+});
+
+test("实时任务状态查询只读，派发与急停返回稳定任务身份", async () => {
+  let active = null;
+  let paused = false;
+  let pending = false;
+  const calls = [];
+  const mgr = new RealtimeVoiceManager({
+    getConfig: () => ({ voiceFront: "realtime" }),
+    setStatus: () => {},
+    displayHeard: () => {},
+    sendRenderer: () => {},
+    launchTask(task) {
+      calls.push(["launch", task]);
+      active = { instruction: task, executedActions: [] };
+      return { token: { task } };
+    },
+    cancelTask(reason) {
+      calls.push(["cancel", reason]);
+      active = null;
+    },
+    getActiveTask: () => active,
+    isTaskPaused: () => paused,
+    hasPendingConfirm: () => pending,
+    releaseHeldInput: () => {},
+  });
+  mgr.active = true;
+  mgr.ready = true;
+  mgr.epoch = 7;
+  const sent = [];
+  mgr._sendStandalone = (content, tag) => sent.push({ content, tag });
+
+  const idle = await mgr._handleToolCall("query_task", {});
+  assert.equal(idle.status, "idle");
+  assert.equal(idle.taskId, null);
+  assert.equal(calls.length, 0, "空闲查询不得启动或取消任务");
+
+  const first = await mgr._handleToolCall("dispatch_task", { task: "打开浏览器" });
+  assert.equal(first.status, "accepted");
+  assert.equal(first.taskId, "rt-7-1");
+  assert.equal(first.revision, 1);
+  active.executedActions.push({ action: {} }, { action: {} });
+
+  const running = await mgr._handleToolCall("query_task", {});
+  assert.equal(running.status, "running");
+  assert.equal(running.taskId, first.taskId);
+  assert.equal(running.revision, 1);
+  assert.equal(running.instruction, "打开浏览器");
+  assert.equal(running.stepCount, 2);
+  assert.equal(running.pendingConfirmation, false);
+
+  paused = true;
+  assert.equal((await mgr._handleToolCall("query_task", {})).status, "paused");
+  paused = false;
+  pending = true;
+  assert.equal((await mgr._handleToolCall("query_task", {})).status, "waiting_confirmation");
+  pending = false;
+
+  const second = await mgr._handleToolCall("dispatch_task", { task: "改成打开记事本" });
+  assert.equal(second.taskId, "rt-7-2");
+  assert.equal(second.revision, 2);
+  assert.notEqual(second.taskId, first.taskId);
+  mgr.onTaskResult("打开浏览器", null, { ok: true, steps: [] }, { task: "打开浏览器" });
+  assert.equal(sent.length, 0, "旧 token 的迟到结果不得回灌到新任务");
+  mgr.onTaskResult("改成打开记事本", null, { ok: false, reason: "测试失败" }, mgr._activeDispatch.token);
+  assert.equal((await mgr._handleToolCall("query_task", {})).status, "failed", "任务结束后查询应返回终态而非一直显示执行中");
+
+  const stopped = await mgr._handleToolCall("stop_task", { reason: "别动了" });
+  assert.equal(stopped.status, "stopped");
+  assert.equal(stopped.taskId, second.taskId);
+  assert.equal(stopped.revision, 2);
+  assert.equal((await mgr._handleToolCall("query_task", {})).status, "idle");
+  assert.deepEqual(calls.map(([kind]) => kind), ["launch", "launch", "cancel"], "状态查询本身不产生任务副作用");
 });
 
 test("settings 归一化：默认保持原 ASR 模式，实时档案与密钥独立保存不污染视觉与识别绑定", () => {
@@ -5523,7 +5596,7 @@ async function mockVoiceServer(t, onMessage) {
   return { received, port, request: () => ({ reqUrl, reqAuth }) };
 }
 
-test("OpenAI Realtime 兼容客户端（OpenAI / Qwen-Omni）：握手、2 工具边界、流式音频、打断与配置归一化", async (t) => {
+test("OpenAI Realtime 兼容客户端（OpenAI / Qwen-Omni）：握手、4 工具边界、流式音频、打断与配置归一化", async (t) => {
   const { OpenAIRealtimeClient, buildRealtimeWsUrl } = require("../src/openai-rt-front");
   const { loadRecipes } = require("../scripts/local-models/manage");
 
@@ -5587,7 +5660,7 @@ test("OpenAI Realtime 兼容客户端（OpenAI / Qwen-Omni）：握手、2 工�
   assert(reqUrl.includes("model=qwen3.8-omni-flash-realtime"));
   assert.equal(reqAuth, "Bearer test-key");
   const su = received.find((m) => m.type === "session.update");
-  assert.deepEqual(su.session.tools.map((x) => x.name).sort(), ["dispatch_task", "report_reply", "stop_task"]);
+  assert.deepEqual(su.session.tools.map((x) => x.name).sort(), ["dispatch_task", "query_task", "report_reply", "stop_task"]);
   assert(received.some((m) => m.type === "input_audio_buffer.append"));
   assert(received.some((m) => m.type === "response.cancel"));
   assert(received.some((m) => m.type === "conversation.item.create" && m.item?.call_id === "c_ok"));
@@ -6047,7 +6120,7 @@ test("StepAudio 3 uses server VAD defaults and waits for tool registration", asy
   assert(Date.now() - start >= 180);
   assert(request().reqUrl.includes("/step_plan/v1/realtime?model=stepaudio-3-realtime"));
   assert.deepEqual(received[0].session.turn_detection, { type: "server_vad" });
-  assert.deepEqual(received[0].session.tools.map(x => x.function.name).sort(), ["dispatch_task", "report_reply", "stop_task"]);
+  assert.deepEqual(received[0].session.tools.map(x => x.function.name).sort(), ["dispatch_task", "query_task", "report_reply", "stop_task"]);
 });
 
 test("应用工具只接受已知应用、窗口编号与规范 HTTPS 地址", () => {
@@ -6309,4 +6382,52 @@ test("最后一步只能验收一次，取消优先于验收成功", async (t) =
       trigger: "max_steps", proposed: null, review: "completed", final: "completed",
     });
   }
+});
+
+test("本地实时语音直连 /backend，无密钥和排队事件也能初始化并派活", async t => {
+  const srv = await startFakeRtServer(t);
+  const url = srv.url.replace("/v1/realtime", "/backend");
+  const id = "realtime-o5";
+  const cfg = normalizeSettings({ profiles: { [id]: { provider: "minicpm_local", url } } });
+  assert.equal(cfg.profiles[id].protocol, "fc_backend");
+  const tasks = [];
+  let path;
+  srv.onConn((conn, req) => {
+    path = req.url;
+    conn.handlers.push((msg, c) => {
+      if (msg.type === "session.init") {
+        c.send({ type: "session.queue_done" });
+        c.send({ type: "session.created" });
+      } else if (msg.type === "input.append") {
+        c.send({ type: "response.tool_call.done", tool_call_id: "bad", error: "invalid", full_text: "dispatch_task" });
+        c.send({ type: "response.tool_call.done", tool_call_id: "ok", call: { name: "dispatch_task", arguments: { task: "查看图形" } } });
+      }
+    });
+  });
+  const manager = new RealtimeVoiceManager({
+    getConfig: () => cfg, setStatus() {}, displayHeard() {}, sendRenderer() {},
+    launchTask(task) { tasks.push(task); },
+  });
+  t.after(() => manager.stop());
+  assert.equal(manager.start(), true);
+  await waitUntil(() => tasks.length, 6000);
+  assert.deepEqual(tasks, ["查看图形"]);
+  assert.equal(path, "/backend");
+  assert.deepEqual(srv.stats.protocols, [""]);
+  assert.equal(srv.stats.inits.length, 1);
+  assert.equal(srv.stats.inits[0].payload.input_mode, "audio");
+  assert.equal(Buffer.from(srv.stats.appends[0].input.audio, "base64").length, 64000);
+});
+
+test("本地实时语音拒绝远端地址，连接失败不自动转发给普通识别服务", async () => {
+  let fallback = 0;
+  const profile = { provider: "minicpm_local", protocol: "fc_backend", url: "ws://example.org/backend" };
+  const manager = new RealtimeVoiceManager({
+    getConfig: () => ({ profiles: { "realtime-o5": profile } }),
+    setStatus() {}, startFallbackAsr() { fallback++; }, forkChild() { throw Error("unavailable"); },
+  });
+  assert.equal(manager.start(), false);
+  profile.url = "ws://127.0.0.1:19095/backend";
+  assert.equal(manager.start(), false);
+  assert.equal(fallback, 0);
 });

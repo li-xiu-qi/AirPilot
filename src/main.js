@@ -560,6 +560,7 @@ realtimeManager = new RealtimeVoiceManager({
   },
   cancelTask: (reason) => session.cancelTask(reason),
   getActiveTask: () => session.active,
+  isTaskPaused: () => session.pauseGate.isPaused(),
   hasPendingConfirm: () => !!session.pendingConfirm,
   answerCard: (id, text) => session.answerCard(id, text),
   invalidateReply: () => session.invalidateReply(),

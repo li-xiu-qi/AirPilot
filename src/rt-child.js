@@ -47,6 +47,7 @@ async function handleMessage(msg) {
     if (client) return;
     const ClientCtor = msg.protocol === "gpt_live" ? GPTLiveClient : msg.protocol === "openai_realtime" ? OpenAIRealtimeClient : O5FrontClient;
     client = new ClientCtor({
+      localBackend: msg.protocol === "fc_backend",
       apiKey: msg.apiKey,
       model: msg.model,
       realtimeUrl: msg.realtimeUrl,

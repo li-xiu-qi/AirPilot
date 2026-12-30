@@ -37,9 +37,10 @@ class RealtimeVoiceManager {
     this._notifiedConfirms = new Set();
     this._confirmNotifyTimers = new Map();
     this.confirmNotifyDelayMs = Number.isFinite(deps.confirmNotifyDelayMs) ? Math.max(0, deps.confirmNotifyDelayMs) : 3000;
-    this._activeDispatch = null; // { instruction, token, stopped }
+    this._activeDispatch = null; // { instruction, token, taskId, revision, startedAt, stopped }
+    this._taskSeq = 0;
     this.lastDroppedSec = 0;
-    this.metrics = { interrupts: 0, suppressedFallbacks: 0, toolCalls: [], standaloneSent: [] };
+    this.metrics = { interrupts: 0, suppressedFallbacks: 0, toolCalls: [], standaloneSent: [], taskEvents: [] };
     this._connectOverrides = deps.connectOverrides || {};
   }
 
@@ -76,7 +77,13 @@ class RealtimeVoiceManager {
     const rtUrl = rtProfile.url || DEFAULT_REALTIME_URL;
     const rtProtocol = rtProfile.protocol || "fc_v5";
     this.isLive = rtProtocol === "gpt_live";
-    const allowNoKey = (rtProtocol === "openai_realtime" || rtProtocol === "gpt_live") && isLocalWsUrl(rtUrl);
+    const localBackend = rtProtocol === "fc_backend";
+    this.localBackend = localBackend;
+    if (localBackend && !isLocalWsUrl(rtUrl)) {
+      this.deps.setStatus("本地实时语音地址无效", "请使用回环地址，例如 ws://127.0.0.1:19095/backend");
+      return false;
+    }
+    const allowNoKey = localBackend || (rtProtocol === "openai_realtime" || rtProtocol === "gpt_live") && isLocalWsUrl(rtUrl);
     if (!apiKey && !allowNoKey) {
       this.deps.startFallbackAsr?.();
       this.deps.setStatus("请填实时语音密钥", "已先切回普通语音识别，也可打字输入");
@@ -95,6 +102,7 @@ class RealtimeVoiceManager {
     this._turnText = "";
     this._notifiedConfirms = new Set();
     this._activeDispatch = null;
+    this._taskSeq = 0;
 
     let child;
     try {
@@ -102,7 +110,7 @@ class RealtimeVoiceManager {
     } catch (e) {
       this.active = false;
       this.deps.setStatus("实时语音启动失败", String(e.message || e).slice(0, 60));
-      this.deps.startFallbackAsr?.();
+      if (!localBackend) this.deps.startFallbackAsr?.();
       return false;
     }
     this.child = child;
@@ -123,7 +131,7 @@ class RealtimeVoiceManager {
     this.deps.escapeRegister?.();
     this._sendToChild({
       cmd: "start",
-      apiKey,
+      apiKey: localBackend ? "" : apiKey,
       protocol: rtProtocol,
       model: rtProfile.model || DEFAULT_MODEL,
       realtimeUrl: rtUrl,
@@ -242,11 +250,10 @@ class RealtimeVoiceManager {
     this.metrics.suppressedFallbacks++;
     this._cleanupSessionState();
     this._terminateChild();
-    // 保留原语音识别兜底：自动开始持续听 ASR，用户说完一句即可继续干活
-    this.deps.startFallbackAsr?.();
+    if (!this.localBackend) this.deps.startFallbackAsr?.();
     this.deps.setStatus(
       statusText || (busy ? "实时语音名额正忙" : "实时语音暂不可用"),
-      "已自动切回普通语音识别，说完一句即执行",
+      this.localBackend ? "请检查本地语音服务和连接后重新开麦" : "已自动切回普通语音识别，说完一句即执行",
     );
     this.deps.displayHeard("");
     this.deps.onChange?.();
@@ -295,6 +302,7 @@ class RealtimeVoiceManager {
   stop(reason = "已结束实时语音") {
     if (!this.active) return false;
     this.stopping = true;
+    if (this._activeDispatch) this._activeDispatch.stopped = true;
     this._cleanupSessionState();
     // 挂断语音时同步停掉仍在跑的后台任务与确认卡（与原有 stopMic 语义一致），绝不放行
     try {
@@ -443,8 +451,39 @@ class RealtimeVoiceManager {
     return dropped > 0 ? dropped / 1000 : 0;
   }
 
+  _nextTaskIdentity() {
+    const revision = ++this._taskSeq;
+    return { taskId: `rt-${this.epoch}-${revision}`, revision };
+  }
+
+  _taskSnapshot() {
+    const disp = this._activeDispatch;
+    if (!disp || disp.stopped) return { status: "idle", taskId: null, revision: null };
+    if (disp.resultStatus) {
+      return { status: disp.resultStatus, taskId: disp.taskId, revision: disp.revision, instruction: disp.instruction.slice(0, 120) };
+    }
+    const active = this.deps.getActiveTask?.();
+    const pendingConfirmation = !!this.deps.hasPendingConfirm?.();
+    const paused = this.deps.isTaskPaused?.() === true;
+    return {
+      status: pendingConfirmation ? "waiting_confirmation" : paused ? "paused" : active ? "running" : "finishing",
+      taskId: disp.taskId,
+      revision: disp.revision,
+      instruction: disp.instruction.slice(0, 120),
+      elapsedMs: Math.max(0, Date.now() - disp.startedAt),
+      stepCount: Array.isArray(active?.executedActions) ? active.executedActions.length : 0,
+      pendingConfirmation,
+      paused,
+    };
+  }
+
   async _handleToolCall(name, args) {
     this.metrics.toolCalls.push(name);
+    if (name === "query_task") {
+      const snapshot = this._taskSnapshot();
+      this.metrics.taskEvents.push({ type: "query", at: Date.now(), ...snapshot });
+      return snapshot;
+    }
     if (name === "report_reply") {
       const card = this.card;
       if (!this.active || !this.ready || this.stopping || this.voicePaused || !card?.heard ||
@@ -473,10 +512,14 @@ class RealtimeVoiceManager {
       this.deps.setStatus("已派活，执行中", task.slice(0, 30));
       this.deps.displayHeard?.(task, "user");
       const rec = this.isLive ? this.deps.launchTask(task, { liveDelegation: true }) : this.deps.launchTask(task);
-      this._activeDispatch = { instruction: task, token: rec?.token || null, stopped: false };
+      const identity = this._nextTaskIdentity();
+      this._activeDispatch = { instruction: task, token: rec?.token || null, stopped: false, ...identity, startedAt: Date.now() };
+      this.metrics.taskEvents.push({ type: "dispatched", at: Date.now(), ...identity, instruction: task.slice(0, 120) });
       this.deps.onChange?.();
       return {
         status: "accepted",
+        taskId: identity.taskId,
+        revision: identity.revision,
         message: this.voiceOut
           ? "后台已开始执行该任务（如旧任务仍在跑已先停止），完成后会通过独立事件告诉你真实结果。现在只需简短承接用户，不要提前编造结果。"
           : "后台已开始执行该任务（如旧任务仍在跑已先停止）。当前为纯控制静音模式，你无需开口说话，结果由客户端直接显示。",
@@ -484,6 +527,9 @@ class RealtimeVoiceManager {
     }
     if (name === "stop_task") {
       const hadActive = !!this.deps.getActiveTask?.() || !!this.deps.hasPendingConfirm?.();
+      const stopped = this._activeDispatch && !this._activeDispatch.stopped
+        ? { taskId: this._activeDispatch.taskId, revision: this._activeDispatch.revision }
+        : { taskId: null, revision: null };
       if (this._activeDispatch) this._activeDispatch.stopped = true;
       this.voicePaused = false;
       this._speechToolSeen = true;
@@ -496,9 +542,11 @@ class RealtimeVoiceManager {
       this.deps.releaseHeldInput?.();
       this.deps.setStatus("已停止", this.ready ? "后台任务已刹住，继续听你说" : "已停止");
       this.deps.onChange?.();
+      this.metrics.taskEvents.push({ type: "stop_requested", at: Date.now(), ...stopped, hadActive });
       return {
         status: "stopped",
         hadActive,
+        ...stopped,
         message: hadActive
           ? "后台正在执行的任务和待确认卡片已停止，未批准任何确认。" + (this.voiceOut ? "" : "当前为静音纯控制模式，无需开口说话。")
           : "后台当前没有正在执行的任务。" + (this.voiceOut ? "" : "当前为静音纯控制模式，无需开口说话。"),
@@ -578,6 +626,14 @@ class RealtimeVoiceManager {
     if (!disp) return;
     const sameTask = token ? token === disp.token : instruction === disp.instruction;
     if (!sameTask || disp.stopped) return;
+    disp.resultStatus = result.cancelled ? "cancelled" : result.clarification ? "clarification" : result.ok ? "completed" : "failed";
+    this.metrics.taskEvents.push({
+      type: "result",
+      at: Date.now(),
+      taskId: disp.taskId,
+      revision: disp.revision,
+      status: disp.resultStatus,
+    });
     this._clearConfirmTimers();
 
     if (result.cancelled) {

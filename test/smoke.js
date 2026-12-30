@@ -197,6 +197,27 @@ module.exports = async ({
       "模型首屏不得内部溢出滚动",
     );
 
+    await js(`(() => {
+      const select = (id, value) => {
+        const el = document.getElementById(id);
+        el.value = value;
+        el.dispatchEvent(new Event("change"));
+      };
+      select("voiceFront", "realtime");
+      select("rtProvider", "minicpm_local");
+    })()`);
+    assert.equal(await js("document.getElementById('rtUrlInput').value"), "ws://127.0.0.1:19095/backend");
+    assert.equal(await js("document.getElementById('rtKeyRow').hidden"), true);
+    assert.equal(await js("document.getElementById('rtModelRow').hidden"), true);
+    await js(`(() => {
+      const prov = document.getElementById('rtProvider');
+      prov.value = 'modelbest';
+      prov.dispatchEvent(new Event('change'));
+      const mode = document.getElementById('voiceFront');
+      mode.value = 'asr';
+      mode.dispatchEvent(new Event('change'));
+    })()`);
+
     // 主绑定下拉改主模型时同步到角色选择器；缺密钥红字按行显隐
     await js(`
       document.getElementById('bindPolicy').value = 'local-vision';

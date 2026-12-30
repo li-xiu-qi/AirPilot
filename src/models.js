@@ -16,6 +16,7 @@ const REALTIME_PROFILE_ID = "realtime-o5";
 const REALTIME_DEFAULT_URL = "wss://api.modelbest.cn/v1/realtime";
 const REALTIME_DEFAULT_MODEL = "minicpm-o5-realtime";
 const REALTIME_PRESETS = {
+  minicpm_local: { label: "MiniCPM-o 5.5 本地", url: "ws://127.0.0.1:19095/backend", model: "MiniCPM-o-5_5", protocol: "fc_backend" },
   modelbest: { label: "面壁实时语音", url: REALTIME_DEFAULT_URL, model: REALTIME_DEFAULT_MODEL, protocol: "fc_v5" },
   qwen_realtime: { label: "Qwen-Omni Realtime", url: "wss://dashscope.aliyuncs.com/api-ws/v1/realtime", model: "qwen3.8-omni-flash-realtime", protocol: "openai_realtime" },
   stepfun_realtime: { label: "阶跃 StepAudio 3 Realtime", url: "wss://api.stepfun.com/v1/realtime", model: "stepaudio-3-realtime", protocol: "openai_realtime" },
