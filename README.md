@@ -161,9 +161,9 @@ npm start
 
 </details>
 
-### 2. Verify Installation (Local Smoke Check)
+### 2. Check the floating bar
 
-Type `打开记事本` (open Notepad) or `打开计算器` (open Calculator) in the floating bar and press `Enter`. Built-in app launches run locally to verify the floating bar and `Esc` cancel path; configure an external API or local model in Step 3 for full voice and vision desktop control.
+Check that the floating bar appears. On Windows, configure the execution model in Step 3, then try “Open example.org in Chrome”. Review the browser and URL before approving. The model checks the resulting window and continues the task.
 
 ### 3. 1-Minute Model Setup (Custom OpenAI-Compatible or Built-in Presets)
 

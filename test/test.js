@@ -6037,3 +6037,63 @@ test("StepAudio 3 uses server VAD defaults and waits for tool registration", asy
   assert.deepEqual(received[0].session.turn_detection, { type: "server_vad" });
   assert.deepEqual(received[0].session.tools.map(x => x.function.name).sort(), ["dispatch_task", "report_reply", "stop_task"]);
 });
+
+test("应用工具只接受已知应用、窗口编号与规范 HTTPS 地址", () => {
+  const { parseChoice } = require("../src/app-tools");
+  const choose = x => parseChoice(JSON.stringify(x), ["chrome", "notepad"], []);
+  const request = { action: "open_url", app: "chrome", url: "https://example.org" };
+  assert.equal(choose(request).url, "https://example.org/");
+  for (const url of ["file:///C:/", "javascript:alert(1)", "--flag", "https://user@example.org", "https://localhost", "https://127.1", "https://example.org/ x"])
+    assert.throws(() => choose({ ...request, url }));
+  assert.throws(() => choose({ ...request, app: "notepad" }));
+  assert.throws(() => choose({ ...request, args: ["--flag"] }));
+  assert.throws(() => choose({ action: "launch_app", app: "cmd" }));
+  assert.throws(() => choose({ action: "focus_window", window: 1 }));
+  assert.equal(choose({ action: "current" }), null);
+});
+
+test("应用工具重新核对进程身份，不跟随复用的窗口句柄", async () => {
+  const { createAppTools } = require("../src/app-tools");
+  const t = { label: "chrome", h: 5, pid: 4, title: "private title" };
+  let focused = false;
+  const tools = createAppTools({
+    appWindows: () => [t], identify: () => ({ ...t, pid: 7 }), focus: () => { focused = true; },
+  }, { list: () => ["chrome"] });
+  const choice = await tools.plan("切换到谷歌浏览器", async (_, content) => {
+    assert(!content.includes(t.title));
+    return '{"action":"focus_window","window":1}';
+  });
+  await assert.rejects(tools.execute(choice, { check() {} }), /窗口已变化/);
+  assert.equal(focused, false);
+});
+
+for (const outcome of ["allow", "deny", "cancel", "wrongWindow"]) {
+  test("应用任务在目标窗口验证页面 " + outcome, async t => {
+    const { createAppTools } = require("../src/app-tools");
+    const io = makeFakeIO({ version: 1 });
+    const captured = [], launched = [];
+    io.sleep = async () => {};
+    io.capture = async target => { captured.push(target.h); return makeFakeImage(1); };
+    io.appTools = createAppTools({
+      appWindows: () => [],
+      identify: () => ({ h: 2, label: outcome === "wrongWindow" ? "other" : "chrome" }),
+    }, { list: () => ["chrome"], launch: async (app, opts) => launched.push([app, opts.url]) });
+    const ctrl = new AbortController();
+    const engine = makeEngineWithCfg(t, {
+      io, confirm: async () => {
+        if (outcome === "cancel") ctrl.abort();
+        return outcome !== "deny";
+      },
+      responder: body => typeof body.messages[1].content === "string"
+        ? { action: "open_url", app: "chrome", url: "https://example.org" }
+        : { action: "done" },
+    });
+    const result = await engine.runTask({
+      instruction: "用谷歌浏览器带我去示例网站", target: { h: 1 },
+      gateToken: { signal: ctrl.signal, check() {} },
+    });
+    assert.equal(result.ok, outcome === "allow", result.reason);
+    assert.deepEqual(launched, ["deny", "cancel"].includes(outcome) ? [] : [["chrome", "https://example.org/"]]);
+    assert.deepEqual(captured, outcome === "allow" ? [2] : []);
+  });
+}

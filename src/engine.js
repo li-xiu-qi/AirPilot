@@ -166,7 +166,7 @@ function createEngine({ io, hooks = {}, getConfig }) {
     const maxBatchActions = clampMaxBatchActions(params.maxBatchActions ?? cfg.maxBatchActions ?? 1);
     const roleBindings = params.roleBindings || {};
     const instruction = String(params.instruction || "").trim();
-    const target = params.target || (io.identifyTarget ? io.identifyTarget() : null);
+    let target = params.target || (io.identifyTarget ? io.identifyTarget() : null);
     const p = params.gateToken || { signal: new AbortController().signal, check: () => {} };
 
     // 物理键鼠让权使用独立 actionSignal 中止当前等待/动作/模型请求/确认卡，不触发 Gate 取消（保留「手动暂停」恢复语义）
@@ -565,6 +565,32 @@ function createEngine({ io, hooks = {}, getConfig }) {
       return { changed, after, before, rec, frame: afterCap.frame };
     }
 
+    async function requestModel(role, ep, system, content, tools) {
+      const t0 = performance.now();
+      stats.modelCalls++;
+      stats.modelCallsByRole[role] = (stats.modelCallsByRole[role] || 0) + 1;
+      if (!stats.modelsUsed.includes(ep.model)) stats.modelsUsed.push(ep.model);
+      emit({ type: "model_request", role, model: ep.model, profile: ep.id, url: ep.url });
+      let resp;
+      try {
+        resp = await chatVision(ep, { system, content, tools, maxTokens: ep.maxTokens, signal: actionSignal });
+      } catch (e) {
+        if (isYieldIntervened() || p.signal.aborted || e.code === "ABORTED" || e.code === "CANCELLED") throwIfAborted(e);
+        e.modelService = true;
+        emit({ type: "model_error", role, model: ep.model, error: e.message, ms: Math.round(performance.now() - t0) });
+        throw e;
+      }
+      const ms = Math.round(performance.now() - t0);
+      stats.modelLatenciesMs.push(ms);
+      if (resp?.usage && typeof resp.usage === "object") {
+        stats.tokenUsage.promptTokens += Number(resp.usage.prompt_tokens) || 0;
+        stats.tokenUsage.completionTokens += Number(resp.usage.completion_tokens) || 0;
+        stats.tokenUsage.totalTokens += Number(resp.usage.total_tokens) || 0;
+      }
+      if (resp?.model && !stats.responseModels.includes(resp.model)) stats.responseModels.push(resp.model);
+      return { resp, ms };
+    }
+
     async function askOnce(role, { instruction: instr, history, feedback, viewNote = "", image, schemaOpts = {}, sysOverride, jsonSysOverride, userOverride }) {
       const ep = endpointFor(cfg, roleBindings, role);
       if (!ep.model) throw Error("模型档案「" + (ep.label || role) + "」未填写模型 ID，请先在设置中配置");
@@ -598,28 +624,7 @@ function createEngine({ io, hooks = {}, getConfig }) {
         { type: "text", text: userText },
         { type: "image_url", image_url: { url: image.toDataURL() } },
       ];
-      const t0 = performance.now();
-      stats.modelCalls++;
-      stats.modelCallsByRole[role] = (stats.modelCallsByRole[role] || 0) + 1;
-      if (!stats.modelsUsed.includes(ep.model)) stats.modelsUsed.push(ep.model);
-      emit({ type: "model_request", role, model: ep.model, profile: ep.id, url: ep.url });
-      let resp;
-      try {
-        resp = await chatVision(ep, { system, content, tools: toolsFor(ep, { ...schemaOpts, maxBatchActions: batchForPrompt }), maxTokens: ep.maxTokens, signal: actionSignal });
-      } catch (e) {
-        if (isYieldIntervened() || p.signal.aborted || e.code === "ABORTED" || e.code === "CANCELLED") throwIfAborted(e);
-        e.modelService = true;
-        emit({ type: "model_error", role, model: ep.model, error: e.message, ms: Math.round(performance.now() - t0) });
-        throw e;
-      }
-      const ms = Math.round(performance.now() - t0);
-      stats.modelLatenciesMs.push(ms);
-      if (resp?.usage && typeof resp.usage === "object") {
-        stats.tokenUsage.promptTokens += Number(resp.usage.prompt_tokens) || 0;
-        stats.tokenUsage.completionTokens += Number(resp.usage.completion_tokens) || 0;
-        stats.tokenUsage.totalTokens += Number(resp.usage.total_tokens) || 0;
-      }
-      if (resp?.model && !stats.responseModels.includes(resp.model)) stats.responseModels.push(resp.model);
+      const { resp, ms } = await requestModel(role, ep, system, content, toolsFor(ep, { ...schemaOpts, maxBatchActions: batchForPrompt }));
       const parsed = parseResponse(resp, {
         protocol: ep.protocol,
         coordinateSpace: ep.coordinateSpace,
@@ -842,8 +847,46 @@ function createEngine({ io, hooks = {}, getConfig }) {
         return { ok: intent === "cancel" || intent === "end", control: intent, reason: intent, steps: [], stats };
       }
 
-      // 启动类本地脚本路径（微信/文件传输助手、开始菜单与内置别名由 IO 决定）
-      if (io.handleLaunch && !params.context?.liveDelegation) {
+      let feedback = "";
+      if (io.appTools) {
+        const ep = endpointFor(cfg, roleBindings, "policy");
+        const choice = await io.appTools.plan(instruction, async (system, content) => {
+          const { resp, ms } = await requestModel("policy", ep, system, content);
+          emit({ type: "model_response", role: "policy", model: ep.model, ms, steps: [], usage: resp.usage });
+          return resp.choices?.[0]?.message?.content || "";
+        });
+        if (choice) {
+          checkLive();
+          await waitTurn();
+          const action = { action: "app_tool", detail: choice.detail };
+          const preview = choice.file ? { ...action, detail: choice.detail + " · " + choice.file } : action;
+          stats.confirmRequests++;
+          emit({ type: "confirm_request", action, label: choice.detail });
+          const ok = await hooks.confirm?.({ action: preview, label: choice.detail, sensitive: true, signal: actionSignal });
+          if (!ok) {
+            stats.deniedApprovals++;
+            throw Object.assign(Error("已拒绝应用操作"), { code: "DENIED" });
+          }
+          await waitTurn();
+          await checkAliveAsync();
+          p.switchingApp = true;
+          try {
+            const next = await io.appTools.execute(choice, {
+              signal: actionSignal,
+              check() { p.check(); actionSignal.throwIfAborted(); },
+            }, sleep);
+            p.check();
+            target = p.target = next;
+            p.boundApp = true;
+          } finally {
+            p.switchingApp = false;
+          }
+          checkLive();
+          stats.executedSteps.push({ action, targetLabel: choice.detail, changed: true, beforePng: null });
+          emit({ type: "action_done", action, changed: true });
+          feedback = "已请求" + choice.detail + "。已确认前台应用，尚未验证内容。检查最新画面，加载中请等待，完成则 done，否则继续用户要求的剩余步骤。";
+        }
+      } else if (io.handleLaunch && !params.context?.liveDelegation) {
         const handled = await io.handleLaunch(instruction, p, performAction, checkLive);
         if (handled?.handled) {
           stats.finishReason = "local_launch";
@@ -851,7 +894,7 @@ function createEngine({ io, hooks = {}, getConfig }) {
         }
       }
 
-      const rr = await reactLoop({});
+      const rr = await reactLoop({ feedback });
       return { ...rr, steps: stats.executedSteps };
     } catch (e) {
       if (isYieldIntervened()) {

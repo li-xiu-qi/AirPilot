@@ -65,13 +65,12 @@ function registered(family) {
 }
 
 // No PATH search. Only fixed locations or an exact packaged app ID can launch.
-async function openWindowsApp(
+function resolveApp(
   name,
   {
     env = process.env,
     exists = isFile,
     installed = registered,
-    run = spawn,
   } = {},
 ) {
   if (process.platform !== "win32")
@@ -107,6 +106,30 @@ async function openWindowsApp(
     throw Error(
       app.label + " was not found in a standard Windows installation.",
     );
+  return { file, args };
+}
+
+function installedApps() {
+  return windowsApps.filter(name => {
+    try { resolveApp(name); return true; } catch { return false; }
+  });
+}
+
+function browserUrl(name, value) {
+  if (!["chrome", "edge"].includes(name) || typeof value !== "string" ||
+      !/^https:\/\//i.test(value) || /[\s\\\x00-\x1f]/.test(value)) throw Error("仅允许浏览器打开 HTTPS 网页");
+  const url = new URL(value);
+  const host = url.hostname;
+  if (url.username || url.password || url.port || !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(host) ||
+      host.endsWith(".localhost") || host.endsWith(".local") || url.href.length > 180)
+    throw Error("请核对网站域名和地址");
+  return url.href;
+}
+
+async function openWindowsApp(name, options = {}) {
+  const { run = spawn, url } = options;
+  const { file, args } = resolveApp(name, options);
+  if (url !== undefined) args.push(browserUrl(name, url));
   try {
     const child = run(file, args, {
       detached: true,
@@ -121,4 +144,4 @@ async function openWindowsApp(
   }
 }
 
-module.exports = { windowsApps, openWindowsApp };
+module.exports = { windowsApps, openWindowsApp, installedApps, browserUrl };

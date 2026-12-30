@@ -15,7 +15,7 @@ const {
 const fs = require("node:fs"),
   path = require("node:path");
 
-const { preview, launchName, requestedApp } = require("./actions");
+const { preview, launchName } = require("./actions");
 const desktop = require("./desktop");
 const { createEngine } = require("./engine");
 const { DuplexSession } = require("./duplex");
@@ -329,7 +329,7 @@ const session = new DuplexSession({
     return {
       title,
       text: label && isPointer ? "目标控件：" + label : text,
-      label: (sensitive ? "需核对 · " : "") + title,
+      label: action.action === "app_tool" ? label : (sensitive ? "需核对 · " : "") + title,
       sensitive: !!sensitive,
       image: isPointer && image?.toDataURL ? image.toDataURL() : null,
       x: anchor?.x,
@@ -509,56 +509,18 @@ const io = {
       desktop.apply(t, action, takeMouse, ctx);
     }
   },
-  handleLaunch: async (instruction, token, performAction) => {
-    const open = launchName(instruction);
-    // 非 Windows 平台走对应平台驱动的应用启动（macOS open -a / Linux xdg-open），不走 Windows 专属脚本
-    if (process.platform !== "win32") {
-      if (open === "filehelper") return { handled: false };
-      const targetApp = open;
-      if (!targetApp) return { handled: false };
-      if (test) return { handled: true, ok: false, message: "测试环境不启动程序" };
-      token.check();
-      await desktop.launchApp(targetApp);
-      token.check();
-      return { handled: true, ok: true, message: "已请求打开 " + targetApp };
-    }
-    if (open === "wechat" || open === "filehelper") {
-      if (test) return { handled: true, ok: false, message: "测试环境不启动程序" };
-      token.check();
-      lastFailure = null;
-      session.setStatus("正在打开微信…", open === "filehelper" ? "核对文件传输助手" : "查找窗口");
-      await require("./wechat").wechat(token, open === "filehelper", cfg.takeMouse === true);
-      token.check();
-      return {
-        handled: true,
-        ok: true,
-        message: open === "filehelper" ? "已打开文件传输助手（未发送消息）" : "已打开微信",
-      };
-    }
-    const wanted = requestedApp(instruction);
-    if (!open && wanted) {
-      const file = require("./start-menu").menuApp(wanted);
-      if (file) {
-        if (test) return { handled: true, ok: false, message: "测试环境不启动程序" };
-        const ok = await session.confirmAction({ action: { action: "launch", file }, label: "开始菜单快捷方式：" + wanted, image: null }, token).then(() => true).catch(() => false);
-        if (!ok) return { handled: true, ok: false, message: "已取消打开 " + wanted };
-        token.check();
-        if (require("./start-menu").menuApp(wanted) !== file) throw Error("启动项已变化");
-        const err = await shell.openPath(file);
-        token.check();
-        if (err) throw Error("启动失败");
-        return { handled: true, ok: true, message: "已请求打开 " + wanted };
-      }
-    }
-    if (open) {
-      if (test) return { handled: true, ok: false, message: "测试环境不启动程序" };
-      const { openWindowsApp } = require("./windows-apps");
-      token.check();
-      await openWindowsApp(open);
-      token.check();
-      return { handled: true, ok: true, message: "已请求打开 " + open };
-    }
-    return { handled: false };
+  appTools: !test && process.platform === "win32" ? require("./app-tools").createAppTools(desktop, {
+    menu: file => shell.openPath(file),
+    wechat: (token, helper) => require("./wechat").wechat(token, helper, cfg.takeMouse === true),
+  }) : null,
+  handleLaunch: async (instruction, token) => {
+    if (test || process.platform === "win32") return { handled: false };
+    const app = launchName(instruction);
+    if (!app || app === "filehelper") return { handled: false };
+    token.check();
+    await desktop.launchApp(app);
+    token.check();
+    return { handled: true, ok: true, message: "已请求打开 " + app };
   },
 };
 
@@ -568,7 +530,10 @@ const engine = createEngine({
   hooks: {
     confirm: async (info) => {
       const token = session.active?.token;
-      return session.confirmAction(info, token);
+      const ok = await session.confirmAction(info, token);
+      if (ok && info.action.action === "app_tool" && token?.target && bar?.isFocused() && !token.signal.aborted)
+        desktop.focus(token.target.h);
+      return ok;
     },
     onEvent: (ev) => {
       controlBridge?.onEngineEvent(ev);

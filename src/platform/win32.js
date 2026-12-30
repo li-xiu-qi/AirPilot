@@ -468,7 +468,22 @@ function locateText(t, text) {
     );
   });
 }
+function appWindows() {
+  const windows = [];
+  const seen = new Set();
+  for (let h = topWindow(0); h && !seen.has(h) && seen.size < 512; h = getWindow(h, 2)) {
+    seen.add(h);
+    if (!visible(h) || minimized(h) || pidOf(h) === process.pid) continue;
+    try {
+      const t = identify(h);
+      if (t.title) windows.push(t);
+    } catch { /* Skip inaccessible windows. */ }
+  }
+  return windows;
+}
+
 module.exports = {
+  appWindows,
   active,
   postPointer,
   identify,

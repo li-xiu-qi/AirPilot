@@ -18,13 +18,6 @@ const aliases = new Map(
     whatsapp: "whatsapp",
   }),
 );
-function requestedApp(t) {
-  return t
-    .trim()
-    .replace(/[。！!]+$/, "")
-    .match(/^(?:请|帮我|请帮我)?(?:打开|启动)\s*([^，,。！？]{1,65})$/i)?.[1]
-    .trim();
-}
 function launchName(t) {
   if (
     /^(?:请|帮我|请帮我)?(?:打开|启动)(?:微信(?:的|里面的|里的|然后|并|再|并且)?(?:打开|进入|找到)?(?:我们的)?)?文件(?:传输)?助手$/.test(
@@ -47,6 +40,7 @@ function preview(a) {
     const name = { flower: "花朵", circle: "圆圈", box: "方框", arrow: "箭头", line: "直线", heart: "爱心" }[a.shape] || "图案";
     return ["在屏幕透明覆盖层画" + name, `位置 (${a.x}, ${a.y})，大小 ${a.size} 千分，颜色 ${a.color}；画在鼠标穿透覆盖层上，不点击或修改应用内容。`];
   }
+  if (a.action === "app_tool") return ["确认应用操作", a.detail];
   if (a.action === "launch") return ["打开开始菜单应用", a.file];
   if (a.action === "write") return ["输入文字", a.text];
   if (a.action === "press") return ["按快捷键", a.key.toUpperCase()];
@@ -109,4 +103,4 @@ function unchanged(before, after, step) {
   const wide = (im) => im.resize({ width: 320 }).toBitmap();
   return diffRatio(wide(before), wide(after)) <= 0.012;
 }
-module.exports = { requestedApp, launchName, preview, unchanged };
+module.exports = { launchName, preview, unchanged };

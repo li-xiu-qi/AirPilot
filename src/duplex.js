@@ -492,7 +492,7 @@ class DuplexSession {
             this.emit();
           }
         }
-        this.deps.onTaskResult?.(instruction, target, result, token);
+        this.deps.onTaskResult?.(instruction, token.target, result, token);
         return result;
       })
       .catch((e) => {
@@ -601,12 +601,13 @@ class DuplexSession {
     clearInterval(this.watchTimer);
     const w = this.deps.watchIO;
     if (!w || this.deps.test) return;
-    const t = taskRecord.token.target;
     let origin = w.pointer?.();
     this.watchTimer = setInterval(() => {
       if (this.active !== taskRecord) return;
       // 用户正在 AirPilot 浮窗输入框打字改令时，不把浮窗焦点/击键误判为外部手动接管
       if (this.deps.isSelfFocused?.()) return;
+      const t = taskRecord.token.target;
+      if (taskRecord.token.switchingApp) return;
       const curHwnd = w.active ? w.active() : null;
       const activeOk = !t || !w.active
         ? true
@@ -616,7 +617,7 @@ class DuplexSession {
         const synth = typeof w.syntheticActive === "function" && w.syntheticActive();
         const userMoved = !synth && origin && posNow && Math.hypot(origin.x - posNow.x, origin.y - posNow.y) > 15;
         const userBusy = !synth && !!(w.busy && w.busy());
-        if (!userMoved && !userBusy && curHwnd && typeof w.identify === "function") {
+        if (!taskRecord.token.boundApp && !userMoved && !userBusy && curHwnd && typeof w.identify === "function") {
           let nextTarget = null;
           try { nextTarget = w.identify(curHwnd); } catch {}
           if (nextTarget && nextTarget.h) {
