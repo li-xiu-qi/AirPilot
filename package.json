@@ -19,6 +19,8 @@
   ],
   "main": "src/main.js",
   "scripts": {
+    "eval:sandbox": "electron eval/verify-sandbox.js",
+    "eval:live": "electron eval/live.js",
     "start": "electron .",
     "test": "node --test test/test.js",
     "smoke": "electron . --selftest",
