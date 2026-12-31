@@ -25,6 +25,7 @@
     "test": "node --test test/test.js",
     "smoke": "electron . --selftest",
     "pack": "electron-builder --dir",
+    "pack:cloud": "node -e \"process.env.AIRPILOT_CLOUD_ONLY='1'; require('node:child_process').execFileSync(process.platform==='win32'?'npx.cmd':'npx',['electron-builder','--dir'],{stdio:'inherit'})\"",
     "dist": "electron-builder",
     "models": "node scripts/local-models/manage.js",
     "setup": "node scripts/setup.js"
@@ -44,6 +45,11 @@
     "productName": "AirPilot",
     "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
     "asar": true,
+    "electronLanguages": [
+      "zh-CN",
+      "en-US"
+    ],
+    "afterPack": "scripts/after-pack.js",
     "directories": {
       "output": "release"
     },
