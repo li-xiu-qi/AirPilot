@@ -185,6 +185,7 @@ function normalizeSettings(raw = {}) {
     recordTrajectories: raw.recordTrajectories === true,
     seenComposerHint: raw.seenComposerHint === true,
     seenMicHint: raw.seenMicHint === true,
+    seenSetupWizard: raw.seenSetupWizard === true,
     profiles,
     profileKeys,
     roles,
@@ -452,6 +453,26 @@ async function checkProfile(cfg, profileId) {
   }
 }
 
+function isLocalEndpointUrl(u) {
+  try {
+    const h = new URL(String(u || "")).hostname;
+    return h === "127.0.0.1" || h === "localhost" || h === "::1" || h === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
+function shouldShowSetupWizard(cfg) {
+  if (!cfg || cfg.seenSetupWizard === true) return false;
+  const policyId = cfg.roles?.policy;
+  const profile = policyId && cfg.profiles?.[policyId];
+  if (!profile) return true;
+  if (profile.provider !== "kimi" && isLocalEndpointUrl(profile.url)) return false;
+  const hasSaved = !!(cfg.profileKeys?.[policyId] && String(cfg.profileKeys[policyId]).trim());
+  const hasEnv = !!(profile.apiKeyEnv && process.env[profile.apiKeyEnv] && String(process.env[profile.apiKeyEnv]).trim());
+  return !hasSaved && !hasEnv;
+}
+
 module.exports = {
   ROLES,
   KIMI_URL,
@@ -471,4 +492,5 @@ module.exports = {
   DRAW_ITEM_SCHEMA,
   chatVision,
   checkProfile,
+  shouldShowSetupWizard,
 };

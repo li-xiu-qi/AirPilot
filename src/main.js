@@ -29,6 +29,7 @@ const {
   chatVision,
   transcribeProfile,
   checkProfile,
+  shouldShowSetupWizard,
 } = require("./models");
 const { MODES, STRATEGIES, APPROVALS, roleActivity } = require("./modes");
 const { describeFailure } = require("./recovery");
@@ -221,6 +222,10 @@ function currentBarState() {
       policy: roleActivity(cfg, "policy"),
     },
     checkReport,
+    setupEnv: {
+      totalRamGb: Math.max(1, Math.round(require("node:os").totalmem() / 1073741824)),
+      hasLocalVad: vadService.isAvailable(),
+    },
     ...(realtimeManager ? realtimeManager.getState() : {}),
   };
 }
@@ -229,21 +234,21 @@ function size() {
   if (!bar || bar.isDestroyed()) return;
   const a = screen.getPrimaryDisplay().workArea;
   const s = session.snapshot();
-  const settingsOpen = s.panel === "settings";
+  const panelOpen = s.panel === "settings" || s.panel === "setup";
   const extra =
-    (s.heard && s.panel !== "settings" ? 46 : 0) +
-    (s.resultText && !settingsOpen && !s.confirm ? Math.min(260, 46 + Math.min(10, s.resultText.split(/\r?\n/).length) * 20) : 0) +
-    (recoveryView(s).show && !settingsOpen ? 34 : 0) +
-    (uiNotice && !settingsOpen ? 30 : 0);
+    (s.heard && !panelOpen ? 46 : 0) +
+    (s.resultText && !panelOpen && !s.confirm ? Math.min(260, 46 + Math.min(10, s.resultText.split(/\r?\n/).length) * 20) : 0) +
+    (recoveryView(s).show && !panelOpen ? 34 : 0) +
+    (uiNotice && !panelOpen ? 30 : 0);
   const h = Math.min(
     a.height - 4,
-    settingsOpen
+    panelOpen
       ? 480
       : s.confirm
         ? (s.confirm.image ? 430 : 248) + (s.heard ? 46 : 0)
         : 60 + extra,
   );
-  const w = Math.min(settingsOpen ? 480 : 460, a.width);
+  const w = Math.min(panelOpen ? 480 : 460, a.width);
   const x = cfg.x ?? a.x + Math.round((a.width - w) / 2),
     y = cfg.y ?? a.y + 25;
   const area = screen.getDisplayNearestPoint({ x, y }).workArea;
@@ -564,7 +569,7 @@ realtimeManager = new RealtimeVoiceManager({
   hasPendingConfirm: () => !!session.pendingConfirm,
   answerCard: (id, text) => session.answerCard(id, text),
   invalidateReply: () => session.invalidateReply(),
-  pauseActions: (reason) => session.pauseTask(reason, { stopPlayback: false }),
+  pauseActions: (reason) => session.pauseTask(reason, { stopPlayback: false, autoCancel: false }),
   resumeActions: () => session.resumeTask("realtime_resume"),
   isVadAvailable: () => vadService.isAvailable(),
   releaseHeldInput: () => desktop.releaseAllInput(),
@@ -633,6 +638,41 @@ async function ui(op, v) {
         bar.focus();
       }
       break;
+    case "setup":
+      checkReport = null;
+      session.setPanel("setup");
+      if (bar && !test) {
+        bar.setFocusable(true);
+        bar.focus();
+      }
+      break;
+    case "setupSkip":
+      cfg = normalizeSettings({ ...cfg, seenSetupWizard: true });
+      save();
+      checkReport = null;
+      session.setPanel("");
+      session.setStatus("就绪", "可随时在设置里重新打开新手向导");
+      if (!test && bar) {
+        bar.setFocusable(true);
+        refocusLastTarget();
+      }
+      break;
+    case "setupComplete": {
+      const updated = buildSettings(cfg, v || {});
+      cfg = normalizeSettings({ ...updated, seenSetupWizard: true });
+      save();
+      overlayManager.setOpaque(cfg.opaqueDrawCanvas === true);
+      overlayManager.setCaptureProtection(cfg.overlayCaptureProtection !== false);
+      checkReport = null;
+      if (cfg.voiceFront !== "realtime") realtimeManager?.stop();
+      session.setPanel("");
+      if (!test && bar) {
+        bar.setFocusable(true);
+        refocusLastTarget();
+      }
+      session.setStatus("已完成引导", "现在可以直接打字或说话");
+      break;
+    }
     case "cancel":
       session.setPanel("");
       session.setStatus(session.mic ? "正在听" : "就绪", session.mic ? "直接开口说话" : "直接打字或点麦克风说话");
@@ -739,7 +779,7 @@ async function ui(op, v) {
           }
         }),
       );
-      if (session.panel === "settings") {
+      if (session.panel === "settings" || session.panel === "setup") {
         const summary = checkReport.map((r) => r.label + "：" + (r.ok ? "OK" : "异常")).join(" · ");
         session.setStatus("连接检查完成", summary.slice(0, 40));
       } else {
@@ -909,7 +949,9 @@ app
   .whenReady()
   .then(async () => {
     load();
-    triggerNotice("seenComposerHint", "打字回车，或点麦克风说话", 9000);
+    if (!test && !controlOpts && shouldShowSetupWizard(cfg)) {
+      session.setPanel("setup");
+    }
     electronSession.defaultSession.setPermissionRequestHandler((c, permission, cb, details) =>
       cb(c === bar?.webContents && permission === "media" && !details.mediaTypes?.includes("video")),
     );
@@ -954,6 +996,10 @@ app
       size();
     });
     await bar.loadFile(path.join(__dirname, "index.html"));
+    if (session.panel !== "setup") {
+      triggerNotice("seenComposerHint", "打字回车，或点麦克风说话", 9000);
+      pushState();
+    }
     if (controlOpts) {
       controlBridge = createControlBridge({
         session,

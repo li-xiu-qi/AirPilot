@@ -6431,3 +6431,154 @@ test("本地实时语音拒绝远端地址，连接失败不自动转发给普�
   assert.equal(manager.start(), false);
   assert.equal(fallback, 0);
 });
+
+test("OpenAI Realtime / StepAudio 3 等当前 response.done 才发 response.create，避免并发冲突", async (t) => {
+  const { OpenAIRealtimeClient } = require("../src/openai-rt-front");
+  let serverSend = null;
+  const { port, received } = await mockVoiceServer(t, (msg, send) => {
+    serverSend = send;
+    if (msg.type === "session.update") send({ type: "session.updated" });
+  });
+  const c = new OpenAIRealtimeClient({
+    url: "ws://127.0.0.1:" + port + "/step_plan/v1/realtime",
+    model: "stepaudio-3-realtime",
+    maxRetries: 0,
+    onToolCall: async () => ({ status: "accepted" }),
+  });
+  t.after(() => c.close());
+  await c.connect();
+
+  serverSend({ type: "response.created", response: { id: "resp_1" } });
+  serverSend({ type: "response.function_call_arguments.done", name: "dispatch_task", call_id: "call_1", arguments: "{\"task\":\"打开百度\"}" });
+  await waitUntil(() => received.some((m) => m.type === "conversation.item.create" && m.item?.call_id === "call_1"));
+  await c.sendStandaloneEvent("任务进度正常", "progress");
+  await sleepMs(30);
+  assert.equal(received.filter((m) => m.type === "response.create").length, 0, "response.done 之前绝不能抢发 response.create");
+
+  serverSend({ type: "response.done", response: { id: "resp_1" } });
+  await waitUntil(() => received.filter((m) => m.type === "response.create").length === 1);
+  await sleepMs(30);
+  assert.equal(received.filter((m) => m.type === "response.create").length, 1, "多次排队应合并为单次 response.create");
+
+  serverSend({ type: "response.created", response: { id: "resp_2" } });
+  await c.sendStandaloneEvent("旧结果", "task_result");
+  c.interruptPlayback("vad_barge_in");
+  serverSend({ type: "response.done", response: { id: "resp_2" } });
+  await sleepMs(30);
+  assert.equal(received.filter((m) => m.type === "response.create").length, 1, "打断后不应再补发已作废的 response.create");
+});
+
+test("打断播报与停止后台任务分离：插话查询不误报暂停，实时暂停超时不取消后台任务", async () => {
+  const { DuplexSession } = require("../src/duplex");
+  const session = new DuplexSession({
+    getConfig: () => ({ mode: "voice_vision", voiceFront: "realtime" }),
+    engine: { clearSessionGrants() {} },
+    pauseMaxMs: 30,
+  });
+  session.active = { instruction: "打开浏览器", executedActions: [{}] };
+  const rendererMsgs = [];
+  const mgr = new RealtimeVoiceManager({
+    getConfig: () => ({ voiceFront: "realtime" }),
+    setStatus() {},
+    displayHeard() {},
+    sendRenderer: (m) => rendererMsgs.push(m),
+    getActiveTask: () => session.active,
+    isTaskPaused: () => session.pauseGate.isPaused(),
+    hasPendingConfirm: () => !!session.pendingConfirm,
+    pauseActions: (reason) => session.pauseTask(reason, { stopPlayback: false, autoCancel: false }),
+    resumeActions: (reason) => session.resumeTask(reason),
+    cancelTask: (reason) => session.cancelTask(reason),
+    releaseHeldInput() {},
+    resumeGraceMs: 25,
+    maxSpeechPauseMs: 500,
+  });
+  mgr.active = true;
+  mgr.ready = true;
+  mgr._activeDispatch = { instruction: "打开浏览器", token: 1, taskId: "rt-1-1", revision: 1, startedAt: Date.now(), stopped: false };
+  mgr._playbackEndAt = performance.now() + 3000;
+
+  mgr.onVadSpeechStart();
+  assert.equal(mgr.metrics.interrupts, 1);
+  assert.equal(rendererMsgs.filter((m) => m.type === "interrupt").length, 1);
+  await sleepMs(60);
+  assert(session.active, "实时语音插话绝不能因 pauseMaxMs 静默取消后台任务");
+
+  const snap = await mgr._handleToolCall("query_task", {});
+  assert.equal(snap.status, "running");
+  assert.equal(snap.paused, false);
+  await waitUntil(() => !session.pauseGate.isPaused(), 500);
+  assert(session.active, "只读查询后后台任务仍继续运行");
+
+  const stopRes = await mgr._handleToolCall("stop_task", { reason: "别点了" });
+  assert.equal(stopRes.status, "stopped");
+  assert.equal(session.active, null);
+});
+
+test("afterPack 按目标平台和架构裁剪 onnxruntime 原生库与多余语言包", () => {
+  const { prunePackOutput } = require("../scripts/after-pack");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "airpilot-pack-"));
+  try {
+    const mk = (rel) => {
+      const full = path.join(root, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, "x");
+    };
+    mk("locales/zh-CN.pak");
+    mk("locales/en-US.pak");
+    mk("locales/fr.pak");
+    mk("resources/app.asar.unpacked/node_modules/onnxruntime-node/bin/napi-v6/win32/x64/onnxruntime.dll");
+    mk("resources/app.asar.unpacked/node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/onnxruntime.dll");
+    mk("resources/app.asar.unpacked/node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/libonnxruntime.dylib");
+    mk("resources/app.asar.unpacked/node_modules/onnxruntime-node/bin/napi-v6/linux/x64/libonnxruntime.so");
+
+    prunePackOutput({ appOutDir: root, platform: "win32", arch: 1 });
+    assert.equal(fs.existsSync(path.join(root, "locales/zh-CN.pak")), true);
+    assert.equal(fs.existsSync(path.join(root, "locales/en-US.pak")), true);
+    assert.equal(fs.existsSync(path.join(root, "locales/fr.pak")), false);
+    assert.equal(fs.existsSync(path.join(root, "resources/app.asar.unpacked/node_modules/onnxruntime-node/bin/napi-v6/win32/x64/onnxruntime.dll")), true);
+    assert.equal(fs.existsSync(path.join(root, "resources/app.asar.unpacked/node_modules/onnxruntime-node/bin/napi-v6/win32/arm64")), false);
+    assert.equal(fs.existsSync(path.join(root, "resources/app.asar.unpacked/node_modules/onnxruntime-node/bin/napi-v6/darwin")), false);
+    assert.equal(fs.existsSync(path.join(root, "resources/app.asar.unpacked/node_modules/onnxruntime-node/bin/napi-v6/linux")), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("首启 UI 引导判定：无密钥云端首次弹出，已配密钥/本地模型/已跳过不打扰", () => {
+  const { normalizeSettings, shouldShowSetupWizard } = require("../src/models");
+  const prev = process.env.DEEPSEEK_API_KEY;
+  delete process.env.DEEPSEEK_API_KEY;
+  try {
+    const fresh = normalizeSettings({});
+    assert.equal(shouldShowSetupWizard(fresh), true);
+    assert.equal(shouldShowSetupWizard(normalizeSettings({ seenSetupWizard: true })), false);
+    assert.equal(shouldShowSetupWizard(normalizeSettings({ profileKeys: { deepseek: "sk-test" } })), false);
+    assert.equal(shouldShowSetupWizard(normalizeSettings({ roles: { policy: "qwen4-local" } })), false);
+  } finally {
+    if (prev !== undefined) process.env.DEEPSEEK_API_KEY = prev;
+  }
+});
+
+test("afterPack 纯云端模式移除 onnxruntime-node 与 silero_vad.onnx", () => {
+  const { prunePackOutput } = require("../scripts/after-pack");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "airpilot-cloud-"));
+  try {
+    const mk = (rel) => {
+      const full = path.join(root, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, "x");
+    };
+    mk("locales/zh-CN.pak");
+    mk("locales/de.pak");
+    mk("resources/app.asar.unpacked/node_modules/onnxruntime-node/bin/napi-v6/win32/x64/onnxruntime.dll");
+    mk("resources/app.asar.unpacked/vendor/silero_vad.onnx");
+
+    prunePackOutput({ appOutDir: root, platform: "win32", arch: 1, cloudOnly: true });
+    assert.equal(fs.existsSync(path.join(root, "locales/zh-CN.pak")), true);
+    assert.equal(fs.existsSync(path.join(root, "locales/de.pak")), false);
+    assert.equal(fs.existsSync(path.join(root, "resources/app.asar.unpacked/node_modules/onnxruntime-node")), false);
+    assert.equal(fs.existsSync(path.join(root, "resources/app.asar.unpacked/vendor/silero_vad.onnx")), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

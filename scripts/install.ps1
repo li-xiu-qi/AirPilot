@@ -180,8 +180,9 @@ try {
   # Optional 2-step interactive model & API key setup (keys saved to User env vars only, never plaintext in settings.json)
   if (-not $SkipSetup -and [Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
     Write-Host ""
-    $doCfg = Read-Host "[AirPilot] Configure vision & voice models now? (Y/n)"
-    if ($doCfg -notmatch "^(?i)n(o)?$") {
+    Write-Host "  Tip    : AirPilot opens a built-in UI setup wizard on first launch." -ForegroundColor DarkGray
+    $doCfg = Read-Host "[AirPilot] Configure models in terminal now? (y/N, default uses UI wizard)"
+    if ($doCfg -match "^(?i)y(es)?$") {
       function Read-SecretLine([string]$PromptText) {
         $sec = Read-Host $PromptText -AsSecureString
         if (-not $sec -or $sec.Length -eq 0) { return "" }

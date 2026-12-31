@@ -68,6 +68,8 @@ class OpenAIRealtimeClient {
     this._inputRateState = null;
     this._suppressedRespIds = new Set();
     this._activeRespId = "";
+    this._respCreating = false;
+    this._pendingResponseCreate = false;
     this._readyResolve = null;
     this._readyReject = null;
   }
@@ -80,6 +82,21 @@ class OpenAIRealtimeClient {
     } catch {
       return false;
     }
+  }
+
+  _requestResponseCreate() {
+    if (!this.ready || this.closed) return false;
+    if (this._activeRespId || this._respCreating) {
+      this._pendingResponseCreate = true;
+      return false;
+    }
+    this._pendingResponseCreate = false;
+    this._respCreating = true;
+    if (!this._sendJson({ type: "response.create" })) {
+      this._respCreating = false;
+      return false;
+    }
+    return true;
   }
 
   async connect() {
@@ -114,6 +131,10 @@ class OpenAIRealtimeClient {
       const ws = new RtWebSocket(wsUrl, [], { headers, handshakeTimeout: 15000 });
       this.ws = ws;
       this.ready = false;
+      this._activeRespId = "";
+      this._respCreating = false;
+      this._pendingResponseCreate = false;
+      this._suppressedRespIds.clear();
       let settled = false;
       const timeout = setTimeout(() => doneErr(Error("实时语音初始化超时")), 20000);
       const doneOk = () => {
@@ -163,6 +184,14 @@ class OpenAIRealtimeClient {
         this._handleServerEvent(ev);
       });
 
+      ws.on("unexpected-response", (statusCode, resHeaders) => {
+        const err = Error(`实时语音握手失败（HTTP ${statusCode}）`);
+        err.statusCode = statusCode;
+        const ra = Number(resHeaders?.["retry-after"]);
+        if (Number.isFinite(ra) && ra > 0) err.retryAfterSec = ra;
+        if (!settled) doneErr(err);
+      });
+
       ws.on("error", (err) => {
         if (!settled) doneErr(err);
         else if (!this.closed && this.ws === ws) this.onEvent("session_error", { message: String(err?.message || err).slice(0, 120) });
@@ -194,7 +223,8 @@ class OpenAIRealtimeClient {
     }
 
     if (t === "response.created") {
-      this._activeRespId = String(ev.response?.id || "");
+      this._activeRespId = String(ev.response?.id || "active");
+      this._respCreating = false;
       return;
     }
 
@@ -243,7 +273,7 @@ class OpenAIRealtimeClient {
               type: "conversation.item.create",
               item: { type: "function_call_output", call_id: callId, output: JSON.stringify(res || { status: "ok" }) },
             });
-            this._sendJson({ type: "response.create" });
+            this._requestResponseCreate();
           }
         })
         .catch(() => {});
@@ -252,13 +282,20 @@ class OpenAIRealtimeClient {
 
     if (t === "response.done") {
       this._activeRespId = "";
+      this._respCreating = false;
       this.onEvent("turn_end", {});
+      if (this._pendingResponseCreate) {
+        this._pendingResponseCreate = false;
+        this._requestResponseCreate();
+      }
       return;
     }
 
     if (t === "error") {
-      const msg = ev.error?.message || ev.message || "实时语音服务返回错误";
-      this.onEvent("session_error", { message: String(msg).slice(0, 120) });
+      if (this._respCreating && !this._activeRespId) this._respCreating = false;
+      const msg = String(ev.error?.message || ev.message || "实时语音服务返回错误");
+      if (/no ongoing response to cancel|response_cancel_not_active/i.test(msg)) return;
+      this.onEvent("session_error", { message: msg.slice(0, 120) });
     }
   }
 
@@ -271,7 +308,10 @@ class OpenAIRealtimeClient {
 
   interruptPlayback(reason = "barge_in", droppedSec = 0) {
     if (this._activeRespId) this._suppressedRespIds.add(this._activeRespId);
-    this._sendJson({ type: "response.cancel" });
+    this._pendingResponseCreate = false;
+    if (!this.stepAudio || this._activeRespId || this._respCreating) {
+      this._sendJson({ type: "response.cancel" });
+    }
     return { reason, droppedSec: Number(droppedSec) || 0 };
   }
 
@@ -282,7 +322,7 @@ class OpenAIRealtimeClient {
       type: "conversation.item.create",
       item: { type: "message", role: "user", content: [{ type: "input_text", text }] },
     });
-    if (this.voiceOut) this._sendJson({ type: "response.create" });
+    if (this.voiceOut) this._requestResponseCreate();
     return { ok: true };
   }
 

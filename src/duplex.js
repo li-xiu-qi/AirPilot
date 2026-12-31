@@ -205,7 +205,7 @@ class DuplexSession {
   }
 
   // VAD 或能量起声共用的疑似插话入口：停播 + 暂停后台后续动作 + 释放按住的键鼠，保留任务与确认门禁
-  pauseTask(reason = "speech_barge_in", { stopPlayback = true } = {}) {
+  pauseTask(reason = "speech_barge_in", { stopPlayback = true, autoCancel = true } = {}) {
     const now = Date.now();
     if (stopPlayback && now - (this._lastStopPlayAt || 0) > 400) {
       this._lastStopPlayAt = now;
@@ -215,7 +215,8 @@ class DuplexSession {
     if (!hasWork) return false;
     this.pauseGate.pause(reason);
     try { this.deps.releaseHeldInput?.(); } catch {}
-    this._armPauseTimer();
+    if (autoCancel) this._armPauseTimer();
+    else this._clearPauseTimer();
     if (this.active) this.setStatus("已暂停操作", "正在听：继续说话可改口或恢复，说「取消」停止");
     return true;
   }

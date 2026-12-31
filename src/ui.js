@@ -701,19 +701,194 @@ $("text").onkeydown = (e) => {
   }
 };
 
+const SETUP_VISION_PRESETS = {
+  volc_deepseek: { id: "volc-deepseek", label: "火山 DeepSeek V4.1 Flash", provider: "custom", url: "https://ark.cn-beijing.volces.com/api/v3", model: "deepseek-v4-1-flash-261214", protocol: "assist", needKey: true },
+  deepseek: { id: "deepseek", label: "DeepSeek 官方", provider: "custom", url: "https://api.deepseek.com/v1", model: "deepseek-flash", protocol: "assist", needKey: true },
+  step5: { id: "step5", label: "阶跃 Step 5", provider: "custom", url: "https://api.stepfun.com/v1", model: "step-5", protocol: "assist", needKey: true },
+  kimi: { id: "kimi", label: "Kimi", provider: "kimi", url: "https://api.moonshot.cn/v1", model: "kimi-k2.5", protocol: "assist", needKey: true },
+  local_vision: { id: "qwen4-local", label: "本地视觉服务", provider: "custom", url: "http://127.0.0.1:8080/v1", model: "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL", protocol: "assist", needKey: false },
+  custom_cloud: { id: "custom-vision", label: "自定义视觉模型", provider: "custom", url: "https://api.openai.com/v1", model: "gpt-4o", protocol: "assist", needKey: true },
+};
+
+let setupStep = 1;
+let setupTrack = "cloud";
+
+function updateSetupEnvNote() {
+  const env = current.setupEnv || {};
+  const ram = env.totalRamGb ? `本机内存约 ${env.totalRamGb} GB` : "";
+  const vad = env.hasLocalVad ? "已启用本地语音打断检测" : "纯云端轻量模式（使用云端/能量打断检测）";
+  const localTip = setupTrack === "local" ? "；本地视觉模型稍后可运行 npm run models -- start vlm-qwen4。" : "。";
+  $("setupEnvNote").textContent = [ram, vad].filter(Boolean).join(" · ") + localTip;
+}
+
+function applySetupVisionPreset(presetId) {
+  const p = SETUP_VISION_PRESETS[presetId] || SETUP_VISION_PRESETS.volc_deepseek;
+  $("setupVisionUrlRow").hidden = p.provider === "kimi";
+  $("setupVisionUrl").value = p.url;
+  $("setupVisionModel").value = p.model;
+  $("setupVisionKeyRow").hidden = !p.needKey;
+  if (!p.needKey) $("setupVisionKey").value = "";
+  $("setupCheckResults").replaceChildren();
+  $("setupCheckInline").textContent = "";
+}
+
+function applySetupVoicePreset(presetId) {
+  const showUrl = presetId === "minicpm_local" || presetId === "local_asr";
+  const showKey = presetId === "stepfun_realtime" || presetId === "qwen_realtime" || presetId === "modelbest";
+  $("setupVoiceExtra").hidden = !showUrl && !showKey;
+  $("setupVoiceUrlRow").hidden = !showUrl;
+  $("setupVoiceKeyRow").hidden = !showKey;
+  if (presetId === "minicpm_local") $("setupVoiceUrl").value = "ws://127.0.0.1:19095/backend";
+  else if (presetId === "local_asr") $("setupVoiceUrl").value = "http://127.0.0.1:8090/v1";
+  if (!showKey) $("setupVoiceKey").value = "";
+}
+
+function buildSetupPayload() {
+  const vp = SETUP_VISION_PRESETS[$("setupVisionPreset").value] || SETUP_VISION_PRESETS.volc_deepseek;
+  const profiles = structuredClone(current.cfg?.profiles || {});
+  const secrets = {};
+  const visionUrl = vp.provider === "kimi" ? vp.url : $("setupVisionUrl").value.trim() || vp.url;
+  const visionModel = $("setupVisionModel").value.trim() || vp.model;
+  profiles[vp.id] = {
+    ...(profiles[vp.id] || {}),
+    id: vp.id,
+    label: vp.label,
+    kind: "vision",
+    provider: vp.provider,
+    url: visionUrl,
+    model: visionModel,
+    protocol: vp.protocol,
+    coordinateSpace: "unit",
+  };
+  const vKey = $("setupVisionKey").value.trim();
+  if (vKey) secrets[vp.id] = vKey;
+
+  const voicePreset = $("setupVoicePreset").value;
+  let mode = "full_duplex";
+  let voiceFront = "asr";
+  const roles = { ...(current.cfg?.roles || {}), policy: vp.id };
+
+  if (voicePreset === "text_only") {
+    mode = "text";
+    voiceFront = "asr";
+  } else if (voicePreset === "local_asr") {
+    voiceFront = "asr";
+    roles.asr = "local-asr";
+    profiles["local-asr"] = {
+      ...(profiles["local-asr"] || {}),
+      id: "local-asr",
+      label: "本地语音识别",
+      kind: "asr",
+      provider: "custom",
+      url: $("setupVoiceUrl").value.trim() || "http://127.0.0.1:8090/v1",
+      model: profiles["local-asr"]?.model || "Qwen3-ASR-1.7B",
+    };
+  } else {
+    voiceFront = "realtime";
+    const rtDef = RT_UI_DEFAULTS[voicePreset] || RT_UI_DEFAULTS.stepfun_realtime;
+    const rtUrl = voicePreset === "minicpm_local" ? ($("setupVoiceUrl").value.trim() || rtDef.url) : rtDef.url;
+    profiles["realtime-o5"] = {
+      ...(profiles["realtime-o5"] || {}),
+      id: "realtime-o5",
+      kind: "realtime",
+      provider: voicePreset,
+      url: rtUrl,
+      model: rtDef.model,
+    };
+    const rtKey = $("setupVoiceKey").value.trim();
+    if (rtKey) secrets["realtime-o5"] = rtKey;
+  }
+
+  return {
+    mode,
+    voiceFront,
+    approval: $("setupApproval").value || "low_risk",
+    profiles,
+    roles,
+    secrets,
+    profileId: vp.id,
+  };
+}
+
+function renderSetupStep() {
+  $("setupStepTag").textContent = `${setupStep} / 3`;
+  $("setupStep1").hidden = setupStep !== 1;
+  $("setupStep2").hidden = setupStep !== 2;
+  $("setupStep3").hidden = setupStep !== 3;
+  $("setupPrev").hidden = setupStep === 1;
+  $("setupNext").hidden = setupStep === 3;
+  $("setupFinish").hidden = setupStep !== 3;
+  if (setupStep === 1) updateSetupEnvNote();
+  if (setupStep === 3) {
+    const vp = $("setupVisionPreset").selectedOptions[0]?.textContent || "";
+    const voice = $("setupVoicePreset").selectedOptions[0]?.textContent || "";
+    const appr = $("setupApproval").selectedOptions[0]?.textContent?.split("·")[0]?.trim() || "";
+    $("setupSummary").textContent = `当前方案：视觉「${vp}」 · 语音「${voice}」 · 确认「${appr}」。保存后随时可在齿轮设置中调整。`;
+  }
+}
+
+function openSetupWizardUi() {
+  setupStep = 1;
+  setupTrack = "cloud";
+  document.querySelectorAll(".setupCard").forEach((c) => c.classList.toggle("active", c.dataset.track === setupTrack));
+  $("setupVisionPreset").value = "volc_deepseek";
+  applySetupVisionPreset("volc_deepseek");
+  $("setupVoicePreset").value = "text_only";
+  applySetupVoicePreset("text_only");
+  $("setupApproval").value = current.cfg?.approval || "low_risk";
+  renderSetupStep();
+}
+
+document.querySelectorAll(".setupCard").forEach((btn) => {
+  btn.onclick = () => {
+    setupTrack = btn.dataset.track === "local" ? "local" : "cloud";
+    document.querySelectorAll(".setupCard").forEach((c) => c.classList.toggle("active", c === btn));
+    if (setupTrack === "local") {
+      $("setupVisionPreset").value = "local_vision";
+      applySetupVisionPreset("local_vision");
+      $("setupVoicePreset").value = "minicpm_local";
+      applySetupVoicePreset("minicpm_local");
+    } else {
+      $("setupVisionPreset").value = "volc_deepseek";
+      applySetupVisionPreset("volc_deepseek");
+      $("setupVoicePreset").value = "text_only";
+      applySetupVoicePreset("text_only");
+    }
+    updateSetupEnvNote();
+  };
+});
+$("setupVisionPreset").onchange = () => applySetupVisionPreset($("setupVisionPreset").value);
+$("setupVoicePreset").onchange = () => applySetupVoicePreset($("setupVoicePreset").value);
+$("setupCheckBtn").onclick = () => {
+  const payload = buildSetupPayload();
+  $("setupCheckInline").textContent = "正在检查…";
+  send("check", payload);
+};
+$("setupPrev").onclick = () => {
+  if (setupStep > 1) { setupStep--; renderSetupStep(); }
+};
+$("setupNext").onclick = () => {
+  if (setupStep < 3) { setupStep++; renderSetupStep(); }
+};
+$("setupSkip").onclick = () => send("setupSkip");
+$("setupFinish").onclick = () => send("setupComplete", buildSetupPayload());
+if ($("openSetupWizard")) $("openSetupWizard").onclick = () => send("setup");
+
 window.air.on((s) => {
   const previous = current;
   current = s;
   populateMeta(s.modes);
 
   const settingsOpen = s.panel === "settings";
-  $("barRow").hidden = settingsOpen;
+  const setupOpen = s.panel === "setup";
+  const panelOpen = settingsOpen || setupOpen;
+  $("barRow").hidden = panelOpen;
   $("recovery").hidden = !s.canRetry || !!s.panel || s.mic || s.busy;
   $("recoveryText").textContent = s.recoveryText || "任务未完成";
   $("retry").textContent = s.retryLabel || "重试";
   $("takeover_once").hidden = !s.canTakeover;
 
-  $("noticeBar").hidden = !s.notice || settingsOpen || !!s.confirm;
+  $("noticeBar").hidden = !s.notice || panelOpen || !!s.confirm;
   $("noticeText").textContent = s.notice || "";
 
   const friendlyStatus = (raw) => {
@@ -732,10 +907,10 @@ window.air.on((s) => {
   $("status").textContent = badge;
   $("status").hidden = !badge;
   $("status").classList.toggle("done", badge === "已完成");
-  $("waveBars").hidden = !(s.mic || s.hold || s.rtActive) || settingsOpen;
+  $("waveBars").hidden = !(s.mic || s.hold || s.rtActive) || panelOpen;
 
   const tr = $("transcript");
-  tr.hidden = !s.heard || settingsOpen;
+  tr.hidden = !s.heard || panelOpen;
   const isAi = s.heardRole === "ai";
   tr.classList.toggle("role-ai", isAi);
   tr.classList.toggle("role-user", !isAi);
@@ -752,13 +927,13 @@ window.air.on((s) => {
     const hint = $("resultToggleHint");
     if (hint) hint.textContent = "点击展开";
   }
-  rc.hidden = !s.resultText || settingsOpen || !!s.confirm;
+  rc.hidden = !s.resultText || panelOpen || !!s.confirm;
   $("resultText").textContent = s.resultText || "";
 
   const btn = $("mic");
   btn.classList.toggle("on", (!!s.mic && !s.hold) || !!s.rtActive);
   btn.classList.toggle("holding", !!s.hold);
-  btn.disabled = settingsOpen;
+  btn.disabled = panelOpen;
   const micTip = s.mic ? "停止" : s.busy ? "插话" : "说话";
   btn.title = micTip;
   btn.setAttribute("aria-label", micTip);
@@ -767,7 +942,8 @@ window.air.on((s) => {
   $("quit").hidden = !!s.confirm;
 
   $("config").hidden = !settingsOpen;
-  $("permit").hidden = !s.confirm || settingsOpen;
+  $("setupWizard").hidden = !setupOpen;
+  $("permit").hidden = !s.confirm || panelOpen;
   if (s.confirm) {
     $("action").textContent = s.confirm.label;
     const cap = s.confirm.voice && (s.mic || s.rtCapture) ? "可说「确认执行」或「拒绝」，也可点按钮" : s.confirm.caption || "";
@@ -804,7 +980,7 @@ window.air.on((s) => {
 
   $("text").placeholder = s.busy ? "补充指令" : s.mic ? "正在聆听" : "输入任务";
 
-  if (s.panel === "input" && previous.panel !== "input" && !settingsOpen) {
+  if (s.panel === "input" && previous.panel !== "input" && !panelOpen) {
     $("text").focus();
   }
   if (settingsOpen && previous.panel !== "settings") {
@@ -812,8 +988,13 @@ window.air.on((s) => {
     tab("modelsTab");
     fill(s.cfg, s);
   }
-  if (settingsOpen && Array.isArray(s.checkReport)) {
-    $("checkResults").replaceChildren(
+  if (setupOpen && previous.panel !== "setup") {
+    openSetupWizardUi();
+  }
+  if (panelOpen && Array.isArray(s.checkReport)) {
+    const targetBox = setupOpen ? $("setupCheckResults") : $("checkResults");
+    if (setupOpen && s.checkReport.length) $("setupCheckInline").textContent = "";
+    targetBox.replaceChildren(
       ...s.checkReport.map((r) => {
         const d = document.createElement("div");
         d.className = "checkLine " + (r.ok ? "ok" : "err");

@@ -447,6 +447,23 @@ module.exports = async ({
     const latestChat = httpSeen.filter((x) => x.url === "/v1/chat/completions").at(-1);
     report("preempt stale-model-response 0 actions landed, ok");
 
+    // 7b. 内置 UI 新手向导：1/3 -> 2/3 -> 3/3 完整流程可保存并落盘 seenSetupWizard
+    await ui("setup");
+    await wait(120);
+    assert.equal(await js("document.getElementById('setupWizard').checkVisibility()"), true, "新手向导应可见");
+    assert.equal(await js("document.getElementById('setupStepTag').textContent"), "1 / 3");
+    await js("document.getElementById('setupNext').click()");
+    await wait(60);
+    assert.equal(await js("document.getElementById('setupStepTag').textContent"), "2 / 3");
+    await js("document.getElementById('setupNext').click()");
+    await wait(60);
+    assert.equal(await js("document.getElementById('setupStepTag').textContent"), "3 / 3");
+    await js("document.getElementById('setupFinish').click()");
+    await wait(120);
+    assert.equal(getCfg().seenSetupWizard, true, "完成向导后应写入 seenSetupWizard");
+    assert.equal(await js("document.getElementById('setupWizard').checkVisibility()"), false, "完成后应回到悬浮条");
+    report("ui setup wizard passed");
+
     // 8. clear=true 后重新保存配置恢复默认（不写真实桌面配置目录）
     setCfg(normalizeSettings({ ...getCfg(), mode: "voice_vision", approval: "always" }));
     report("finished");

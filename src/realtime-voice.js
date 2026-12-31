@@ -379,9 +379,12 @@ class RealtimeVoiceManager {
     if (this.voiceOut && now < this._playbackEndAt + 200) this.interruptPlayback("vad_barge_in");
 
     if (this.voicePaused) return true;
-    if (this.deps.getActiveTask?.() || this.deps.hasPendingConfirm?.() || this.deps.pauseActions) {
+    const hasTask = typeof this.deps.getActiveTask === "function" || typeof this.deps.hasPendingConfirm === "function"
+      ? !!(this.deps.getActiveTask?.() || this.deps.hasPendingConfirm?.())
+      : !!this.deps.pauseActions;
+    if (hasTask && this.deps.pauseActions) {
       this._pauseForSpeech = true;
-      this.deps.pauseActions?.("vad_barge_in");
+      this.deps.pauseActions("vad_barge_in");
       clearTimeout(this._speechPauseTimer);
       this._speechPauseTimer = setTimeout(() => {
         this._speechPauseTimer = null;
@@ -464,7 +467,8 @@ class RealtimeVoiceManager {
     }
     const active = this.deps.getActiveTask?.();
     const pendingConfirmation = !!this.deps.hasPendingConfirm?.();
-    const paused = this.deps.isTaskPaused?.() === true;
+    const rawPaused = this.deps.isTaskPaused?.() === true;
+    const paused = !!(this.voicePaused || (rawPaused && !this._pauseForSpeech));
     return {
       status: pendingConfirmation ? "waiting_confirmation" : paused ? "paused" : active ? "running" : "finishing",
       taskId: disp.taskId,
@@ -482,6 +486,9 @@ class RealtimeVoiceManager {
     if (name === "query_task") {
       const snapshot = this._taskSnapshot();
       this.metrics.taskEvents.push({ type: "query", at: Date.now(), ...snapshot });
+      if (this._pauseForSpeech && !this.voicePaused) {
+        this._scheduleSpeechResume("query_task_readonly", Math.min(this.resumeGraceMs, 150));
+      }
       return snapshot;
     }
     if (name === "report_reply") {

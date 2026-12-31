@@ -152,6 +152,7 @@ node node_modules/electron/install.js
 npm start
 ```
 
+- **Cloud-only lightweight packaging (no local inference / ONNX VAD)**: Run `npm run pack:cloud` (or `npm ci --omit=optional` from source) when you only use cloud APIs and want a smaller package; AirPilot automatically falls back to cloud/energy barge-in detection.
 - **China Mainland Mirror Acceleration**: Set mirrors before `npm ci` if npm or Electron downloads are slow:
   ```powershell
   $env:ELECTRON_MIRROR = "https://npmmirror.com/mirrors/electron/"
@@ -165,9 +166,9 @@ npm start
 
 Check that the floating bar appears. On Windows, configure the execution model in Step 3, then try “Open example.org in Chrome”. Review the browser and URL before approving. The model checks the resulting window and continues the task.
 
-### 3. 1-Minute Model Setup (Custom OpenAI-Compatible or Built-in Presets)
+### 3. 1-Minute Model Setup (Built-in UI Setup Wizard or Settings)
 
-Click the gear icon on the floating bar to open **Settings -> Models**:
+On first launch without a configured API key, AirPilot automatically opens a **3-step UI Setup Wizard** (choose Cloud-Only vs. Local/Hybrid, pick vision & voice presets, test the connection, and review safety rules — you can reopen it anytime via **Settings → Setup Wizard**). You can also configure profiles directly under **Settings -> Models**:
 
 1. **Bring Any Custom Model (OpenAI-Compatible — Recommended First)**: Click **Manage** next to Vision Model -> **New**, keep **Custom Service (OpenAI-compatible)**, fill in **Base URL**, **Model ID**, and **API Key**, then click **Test Connection** -> back -> **Save**. Any multimodal endpoint that supports OpenAI `/v1/chat/completions` works out of the box:
 
